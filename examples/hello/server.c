@@ -145,7 +145,7 @@ int main(int argc, char **argv)
 			num_messages = 1;
 			wait_for_ever = 0;
 		}
-		PtlEvToStr(0, &ev, msg);
+		//PtlEvToStr(0, &ev, msg);
 		//printf("Event : %s", msg);
 		if (ev.type == PTL_EVENT_PUT) {
 			if (ev.rlength + 1 >= sizeof(data)) {

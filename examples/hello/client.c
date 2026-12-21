@@ -76,59 +76,69 @@ int main(int argc, char **argv)
 		goto fini;
 	}
 
-	ret = PtlEQAlloc(nih, 10, &eqh);
-	if (ret != PTL_OK) {
-		fprintf(stderr, "PtlEQAlloc failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
-		res = 1;
-		goto ni_fini;
-	}
+	char message[100] = "Let's check this message that should be around 100 characters long for testing purposes";
+	size_t message_len = strlen(message) + 1;
+	size_t n = 10;
+	while (n-- > 0) 
+	{
+		if (n==0)	{
+			message[0] = '\0';
+			message_len = 1;
+		}
+		ret = PtlEQAlloc(nih, 10, &eqh);
+		if (ret != PTL_OK) {
+			fprintf(stderr, "PtlEQAlloc failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
+			res = 1;
+			goto ni_fini;
+		}
 
-	/* describe the memory used to send the message */
-	md = (ptl_md_t){ .start = argv[2],
-			 .length = strlen(argv[2]) + 1,
-			 .options = 0,
-			 .eq_handle = eqh,
-			 .ct_handle = PTL_CT_NONE };
+		/* describe the memory used to send the message */
+		md = (ptl_md_t){ .start = message,
+				.length = message_len,
+				.options = 0,
+				.eq_handle = eqh,
+				.ct_handle = PTL_CT_NONE };
 
-	ret = PtlMDBind(nih, &md, &mdh);
-	if (ret != PTL_OK) {
-		fprintf(stderr, "PtlMDBind failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
-		res = 1;
-		goto eq_free;
-	}
+		ret = PtlMDBind(nih, &md, &mdh);
+		if (ret != PTL_OK) {
+			fprintf(stderr, "PtlMDBind failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
+			res = 1;
+			goto eq_free;
+		}
 
-	/* send the message to the server specified by id_server */
-	ret = PtlPut(mdh, 0, strlen(argv[2]) + 1, PTL_ACK_REQ, id_server, 0, 0, 0, NULL,
-		     header_data);
-	if (ret != PTL_OK) {
-		fprintf(stderr, "PtlPut failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
-		res = 1;
-		goto md_release;
-	}
+		/* send the message to the server specified by id_server */
+		ret = PtlPut(mdh, 0, strlen(argv[2]) + 1, PTL_ACK_REQ, id_server, 0, 0, 0, NULL,
+				header_data);
+		if (ret != PTL_OK) {
+			fprintf(stderr, "PtlPut failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
+			res = 1;
+			goto md_release;
+		}
 
-	/* wait to receive the send event message */
-	ret = PtlEQWait(eqh, &ev);
-	if (ret != PTL_OK) {
-		fprintf(stderr, "PtlEQWait failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
-		res = 1;
-		goto md_release;
-	}
-	PtlEvToStr(0, &ev, msg);
-	printf("Event : %s", msg);
-	printf("Message of length %ld sent ! \n", ev.mlength);
+		/* wait to receive the send event message */
+		ret = PtlEQWait(eqh, &ev);
+		if (ret != PTL_OK) {
+			fprintf(stderr, "PtlEQWait failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
+			res = 1;
+			goto md_release;
+		}
+		PtlEvToStr(0, &ev, msg);
+		//printf("Event : %s", msg);
+		//printf("Message of length %ld sent ! \n", ev.mlength);
 
-	/* wait to receive the ack from our recipient */
-	ret = PtlEQWait(eqh, &ev);
-	printf("\n");
-	if (ret != PTL_OK) {
-		fprintf(stderr, "PtlEQWait failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
-		res = 1;
-		goto md_release;
+		/* wait to receive the ack from our recipient */
+		ret = PtlEQWait(eqh, &ev);
+		//printf("\n");
+		if (ret != PTL_OK) {
+			fprintf(stderr, "PtlEQWait failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
+			res = 1;
+			goto md_release;
+		}
+		res = 0;
+		PtlEvToStr(0, &ev, msg);
+		//printf("Event : %s", msg);
+		//printf("Message of length %ld received by the server ! \n\n", ev.mlength);
 	}
-	res = 0;
-	PtlEvToStr(0, &ev, msg);
-	printf("Event : %s", msg);
-	printf("Message of length %ld received by the server ! \n\n", ev.mlength);
 
 md_release:
 	PtlMDRelease(mdh);

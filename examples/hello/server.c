@@ -55,6 +55,7 @@ int main(int argc, char **argv)
 
 	if (argc < 2) {
 		wait_for_ever = true;
+		num_messages = -1; // default number of messages to wait for
 	} else {
 		num_messages = strtol(argv[1], &p, 10);
 		if (*p != '\0') {

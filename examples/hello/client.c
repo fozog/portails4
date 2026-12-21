@@ -48,8 +48,8 @@ int main(int argc, char **argv)
 	char msg[PTL_EV_STR_SIZE];
 	char *p;
 
-	if (argc < 3) {
-		fprintf(stderr, "Usage: client <nid> <message>\n not enough arguments\n");
+	if (argc < 2) {
+		fprintf(stderr, "Usage: client <nid>\n not enough arguments\n");
 		return 1;
 	}
 
@@ -107,7 +107,7 @@ int main(int argc, char **argv)
 		}
 
 		/* send the message to the server specified by id_server */
-		ret = PtlPut(mdh, 0, strlen(argv[2]) + 1, PTL_ACK_REQ, id_server, 0, 0, 0, NULL,
+		ret = PtlPut(mdh, 0, message_len, PTL_ACK_REQ, id_server, 0, 0, 0, NULL,
 				header_data);
 		if (ret != PTL_OK) {
 			fprintf(stderr, "PtlPut failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));

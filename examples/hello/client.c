@@ -29,12 +29,15 @@
 #include "portals4.h"
 #include "portals4_ext.h"
 
+#include <rte_eal.h>
+#include <rte_errno.h>
+
 #include "hello.h"
 
 /*
  * this file represent a client sendind a message to a server
  *
- * Usage: ./client <nid> <number of messages>
+ * Usage: ./client [EAL options] -- <nid> <number of messages>
  *
  */
 
@@ -119,23 +122,34 @@ int main(int argc, char **argv)
 	long num_messages, n;
 	char *p;
 
+	ret = rte_eal_init(argc, argv);
+	if (ret < 0) {
+		fprintf(stderr, "rte_eal_init failed: %s\n", rte_strerror(rte_errno));
+		return EXIT_FAILURE;
+	}
+	argc -= ret;
+	argv += ret;
+
 	if (argc < 3) {
-		fprintf(stderr, "Usage: client <nid> <number of messages>\n not enough arguments\n");
-		return 1;
+		fprintf(stderr, "Usage: client [EAL options] -- <nid> <number of messages>\n");
+		res = EXIT_FAILURE;
+		goto eal_cleanup;
 	}
 
 	errno = 0;
 	num_messages = strtol(argv[2], &p, 10);
 	if (errno || p == argv[2] || *p != '\0' || num_messages < 0) {
 		fprintf(stderr, "Invalid number of messages: %s\n", argv[2]);
-		return 1;
+		res = EXIT_FAILURE;
+		goto eal_cleanup;
 	}
 
 	errno = 0;
 	nid = strtol(argv[1], &p, 10);
 	if (errno || p == argv[1] || *p != '\0') {
 		fprintf(stderr, "An invalid character was found before the end of the string\n");
-		return 1;
+		res = EXIT_FAILURE;
+		goto eal_cleanup;
 	}
 	id_server.phys.nid = nid;
 
@@ -143,7 +157,8 @@ int main(int argc, char **argv)
 	sigemptyset(&sa.sa_mask);
 	if (sigaction(SIGINT, &sa, NULL) != 0) {
 		perror("sigaction");
-		return 1;
+		res = EXIT_FAILURE;
+		goto eal_cleanup;
 	}
 
 	printf("\n--- client interface --- \n \n");
@@ -151,7 +166,8 @@ int main(int argc, char **argv)
 	ret = PtlInit();
 	if (ret != PTL_OK) {
 		fprintf(stderr, "PtlInit failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
-		return 1;
+		res = EXIT_FAILURE;
+		goto eal_cleanup;
 	}
 
 	ret = PtlNIInit(PTL_IFACE_DEFAULT, PTL_NI_NO_MATCHING | PTL_NI_PHYSICAL, PTL_PID_ANY, NULL,
@@ -275,8 +291,15 @@ ni_fini:
 	PtlNIFini(nih);
 fini:
 	PtlFini();
-
 	print_stats(stats, count);
+
+eal_cleanup:
+	ret = rte_eal_cleanup();
+	if (ret != 0) {
+		fprintf(stderr, "rte_eal_cleanup failed: %s\n", strerror(-ret));
+		res = EXIT_FAILURE;
+	}
+
 	return interrupted ? 128 + SIGINT : res;
 
 interrupted_inflight:

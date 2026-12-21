@@ -22,6 +22,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <rte_eal.h>
+#include <rte_errno.h>
+
 #include "portals4.h"
 #include "portals4_ext.h"
 
@@ -30,7 +33,7 @@
 /*
  * this file represents a server receving a message from a client
  *
- * Usage: ./server [number of messages to wait]
+ * Usage: ./server [EAL options] -- [number of messages to wait]
  *
  * The server will exit after the specified number of messages have been received.
  * By default, the server wait forever.
@@ -38,7 +41,7 @@
 
 int main(int argc, char **argv)
 {
-	int res;
+	int res = EXIT_FAILURE;
 	int ret;
 	ptl_handle_ni_t nih;
 	ptl_pt_index_t pti;
@@ -53,6 +56,14 @@ int main(int argc, char **argv)
 	char data[256];
 	bool wait_for_ever = false;
 
+	ret = rte_eal_init(argc, argv);
+	if (ret < 0) {
+		fprintf(stderr, "rte_eal_init failed: %s\n", rte_strerror(rte_errno));
+		return EXIT_FAILURE;
+	}
+	argc -= ret;
+	argv += ret;
+
 	if (argc < 2) {
 		wait_for_ever = true;
 		num_messages = -1; // default number of messages to wait for
@@ -61,7 +72,7 @@ int main(int argc, char **argv)
 		if (*p != '\0') {
 			fprintf(stderr,
 				"An invalid character was found before the end of the string");
-			return 1;
+			goto eal_cleanup;
 		}
 	}
 
@@ -70,7 +81,7 @@ int main(int argc, char **argv)
 	ret = PtlInit();
 	if (ret != PTL_OK) {
 		fprintf(stderr, "PtlInit failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
-		return 1;
+		goto eal_cleanup;
 	}
 
 	ret = PtlNIInit(PTL_IFACE_DEFAULT, PTL_NI_NO_MATCHING | PTL_NI_PHYSICAL, SERVER_PID, NULL,
@@ -130,6 +141,7 @@ int main(int argc, char **argv)
 	PtlEvToStr(0, &ev, msg);
 	printf("Event : %s", msg);
 	printf("Server is ready\n");
+	fflush(stdout);
 	
 	while (num_messages > 0 || wait_for_ever) {
 		/* wait until a message arrives */
@@ -171,5 +183,11 @@ ni_fini:
 fini:
 	PtlFini();
 
+eal_cleanup:
+	ret = rte_eal_cleanup();
+	if (ret != 0) {
+		fprintf(stderr, "rte_eal_cleanup failed: %s\n", strerror(-ret));
+		res = EXIT_FAILURE;
+	}
 	return res;
 }

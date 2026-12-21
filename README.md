@@ -16,12 +16,30 @@ This repository has been created following the Sandia specification for Portals 
 All the documentation about Portals functions can be found [on Sandia's website](https://www.sandia.gov/app/uploads/sites/144/2023/03/portals43.pdf).
 
 ## How to build
+On Ubuntu 26.04, install `dpdk`, `dpdk-dev`, `pkg-config`, Meson, Ninja, and a
+C compiler. Meson discovers DPDK through `pkg-config` (`libdpdk`).
+
 Run the following commands to build the library :
 ```
 $ meson setup build
 $ cd build
 $ ninja
 ```
+The VS Code C/C++ configuration uses `build/compile_commands.json` generated
+by Meson, including the DPDK compiler and include flags.
+
+`build/examples/dpdk_init` initializes DPDK EAL from its command-line
+arguments, then initializes and finalizes Portals before cleaning up EAL.
+For example, to run without huge pages or PCI devices, select an allowed CPU:
+```
+$ ./build/examples/dpdk_init --lcores '0@<allowed-cpu>' --no-huge --no-pci --no-shconf --no-telemetry
+```
+Replace `<allowed-cpu>` with a CPU in the process's allowed CPU set. For normal
+DPDK operation, supply appropriate EAL options and configure huge pages and
+devices as needed. This is an initialization check only: Portals still uses
+the existing UDP transport. The hello client and server also initialize EAL;
+see the [examples README](./examples/README.md) for their arguments.
+
 ## How to test
 A [examples](./examples) folder is present on the root of the project.
 

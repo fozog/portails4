@@ -4,6 +4,9 @@ In this folder, you can find examples where the Portals functions are used.
 
 #
 
+* **dpdk_init** : initialize DPDK EAL and Portals, then clean up both. See the
+  root README for build requirements and an example invocation.
+
 * **get_id** : example to get our different id depending of the logical/physical interface.
 
 * **init_queue** : show the initalization of the interface, setup a buffer for incoming messages and get an event into the event queue.
@@ -12,9 +15,18 @@ In this folder, you can find examples where the Portals functions are used.
 
 * **put_to_self_logical** : desmonstrate the sending of a message and its ack using a logical interface. 
 
-* **hello** : send messages from a client to a server (physical addressing). See the source files for a detailed usage.
-    - client : send messages and receive their acknowledgements. Usage: `client <server nid> <number of messages>`. On x86, it reports per-completed-message minimum, maximum and average TSC ticks for setup and send, send-event wait, acknowledgement wait, and total round trip. Ctrl-C prints statistics for completed messages; an interrupted in-flight operation is excluded. TSC ticks are not necessarily CPU clock cycles.
-    - server : receive the message and read it. Usage `server [number of messages to wait]`
+* **hello** : send messages from a client to a server (physical addressing).
+  Both programs initialize DPDK EAL; put EAL options before `--` and application
+  arguments after it. Use suitable separate DPDK configurations when running
+  both processes. For example, without huge pages or PCI devices, and with an
+  allowed CPU number substituted for `<cpu>`:
+    - server: `server --lcores '0@<cpu>' --no-huge --no-pci --no-shconf --no-telemetry -- [number of messages]`
+    - client: `client --lcores '0@<cpu>' --no-huge --no-pci --no-shconf --no-telemetry -- <server nid> <number of messages>`
+
+  On x86, the client reports per-completed-message minimum, maximum and average
+  TSC ticks for setup and send, send-event wait, acknowledgement wait, and total
+  round trip. Ctrl-C prints statistics for completed messages; an interrupted
+  in-flight operation is excluded. TSC ticks are not necessarily CPU clock cycles.
 
 * **search** : example to use PtlMESearch.
     

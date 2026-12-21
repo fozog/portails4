@@ -178,19 +178,20 @@ int main(int argc, char **argv)
 		goto fini;
 	}
 
-	char message[100] = "Let's check this message that should be around 100 characters long for testing purposes";
+	ret = PtlEQAlloc(nih, 10, &eqh);
+	if (ret != PTL_OK) {
+		fprintf(stderr, "PtlEQAlloc failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
+		res = 1;
+		goto ni_fini;
+	}
+
+		char message[100] = "Let's check this message that should be around 100 characters long for testing purposes";
 	size_t message_len = strlen(message) + 1;
 	for (n = num_messages; n > 0 && !interrupted; n--) {
 		start = read_ticks();
 		if (n == 1) {
 			message[0] = '\0';
 			message_len = 1;
-		}
-		ret = PtlEQAlloc(nih, 10, &eqh);
-		if (ret != PTL_OK) {
-			fprintf(stderr, "PtlEQAlloc failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
-			res = 1;
-			goto ni_fini;
 		}
 
 		/* describe the memory used to send the message */
@@ -262,12 +263,6 @@ int main(int argc, char **argv)
 		ret = PtlMDRelease(mdh);
 		if (ret != PTL_OK) {
 			fprintf(stderr, "PtlMDRelease failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
-			res = 1;
-			goto ni_fini;
-		}
-		ret = PtlEQFree(eqh);
-		if (ret != PTL_OK) {
-			fprintf(stderr, "PtlEQFree failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
 			res = 1;
 			goto ni_fini;
 		}

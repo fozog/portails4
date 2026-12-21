@@ -28,7 +28,7 @@
 
 #ifdef DEBUG
 
-int memory_debug = 10;
+int memory_debug = 0;
 /*
  * log with 'ptl_log' and the given debug level
  */

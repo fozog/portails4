@@ -253,7 +253,7 @@ int bximsg_init_wthreads(void)
 		sscanf(env, "%u", &async_memcpy_min_buf_size);
 
 	/* initialize work queues */
-	wthreads = malloc(num_wthreads * sizeof(*wthreads));
+	wthreads = xmalloc(num_wthreads * sizeof(*wthreads), "wthreads");
 	if (wthreads == NULL) {
 		ptl_log("wthreads alloc failed\n");
 		return 1;
@@ -381,7 +381,7 @@ static int init_wthread(struct wthread *wthread, unsigned int num_wi, pthread_at
 	}
 
 	/* allocate free list of work item */
-	wthread->wi_array = malloc(sizeof(struct work_item) * num_wi);
+	wthread->wi_array = xmalloc(sizeof(struct work_item) * num_wi, "wi_array");
 	if (wthread->wi_array == NULL) {
 		ptl_log("memory allocation failed\n");
 		goto mutex_destroy;

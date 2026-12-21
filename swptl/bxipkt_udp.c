@@ -290,7 +290,7 @@ int bxipktudp_buflist_init(struct bxipkt_buflist *l)
 		return 0;
 	}
 
-	l->pool_data = calloc(l->count, sizeof(struct bxipkt_buf));
+	l->pool_data = xcalloc(l->count, sizeof(struct bxipkt_buf), "pool_data");
 	if (l->pool_data == NULL) {
 		LOG("malloc(%s): %s\n", __func__, strerror(errno));
 		return 0;
@@ -298,7 +298,7 @@ int bxipktudp_buflist_init(struct bxipkt_buflist *l)
 
 	b = l->pool_data;
 	for (i = 0; i < l->count; i++) {
-		p = calloc(1, BXIPKT_UDP_HDR_SIZE + l->size);
+		p = xcalloc(1, BXIPKT_UDP_HDR_SIZE + l->size, "buf");
 		if (p == NULL) {
 			LOG("malloc(%s): %s\n", __func__, strerror(errno));
 			return 0;
@@ -570,7 +570,7 @@ struct bxipkt_iface *bxipktudp_init(struct bxipkt_ctx *ctx, int service, int nic
 		return NULL;
 	}
 
-	iface = calloc(1, sizeof(struct bxipkt_iface));
+	iface = xcalloc(1, sizeof(struct bxipkt_iface), "bxipkt_iface");
 	if (iface == NULL) {
 		LOGN(0, "malloc(%s): %s\n", __func__, strerror(errno));
 		return NULL;
@@ -623,7 +623,7 @@ struct bxipkt_iface *bxipktudp_init(struct bxipkt_ctx *ctx, int service, int nic
 		return NULL;
 	}
 
-	iface->rx_buf = malloc(iface->rx_bufsize);
+	iface->rx_buf = xmalloc(iface->rx_bufsize, "rx_buf");
 	if (iface->rx_buf == NULL) {
 		LOG("%s: malloc %s size %zd\n", __func__, strerror(errno), iface->rx_bufsize);
 		bxipktudp_done(iface);

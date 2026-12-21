@@ -26,6 +26,28 @@
 #include "utils.h"
 #include "ptl_log.h"
 
+#ifdef DEBUG
+
+int memory_debug = 10;
+/*
+ * log with 'ptl_log' and the given debug level
+ */
+#define LOGN(n, ...)                                                                               \
+	do {                                                                                       \
+		if (memory_debug >= (n))                                                      \
+			ptl_log(__VA_ARGS__);                                                      \
+	} while (0)
+
+#define LOG(...) LOGN(1, __VA_ARGS__)
+#else
+#define LOGN(n, ...)                                                                               \
+	do {                                                                                       \
+	} while (0)
+#define LOG(...)                                                                                   \
+	do {                                                                                       \
+	} while (0)
+#endif
+
 void ptl_panic(const char *fmt, ...)
 {
 	va_list ap;
@@ -45,8 +67,21 @@ void *xmalloc(size_t size, const char *tag)
 	void *p;
 
 	p = malloc(size);
+	LOGN(10, "xmalloc: allocating %lu bytes for %s\n", size, tag);
 	if (p == NULL)
 		ptl_panic("Failed to allocate %lu bytes\n", size);
+
+	return (p);
+}
+
+void *xcalloc(size_t count, size_t size, const char *tag)
+{
+	void *p;
+
+	p = calloc(count, size);
+	LOGN(10, "xcalloc: allocating %lu bytes for %s\n", count * size, tag);
+	if (p == NULL)
+		ptl_panic("Failed to calloc %lu bytes\n", count * size);
 
 	return (p);
 }

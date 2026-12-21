@@ -129,10 +129,10 @@ int main(int argc, char **argv)
 	PtlEvToStr(0, &ev, msg);
 	printf("Event : %s", msg);
 	printf("Server is ready\n");
-
+	
 	while (num_messages > 0 || wait_for_ever) {
 		/* wait until a message arrives */
-		printf("\n");
+		//printf("\n");
 		ret = PtlEQWait(eqh, &ev);
 		if (ret != PTL_OK) {
 			fprintf(stderr, "PtlEQWait failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
@@ -140,16 +140,20 @@ int main(int argc, char **argv)
 			goto le_unlink;
 		}
 		data[sizeof(data) - 1] = '\0';
+		if (ev.rlength == 1) {
+			num_messages = 1;
+			wait_for_ever = 0;
+		}
 		PtlEvToStr(0, &ev, msg);
-		printf("Event : %s", msg);
+		//printf("Event : %s", msg);
 		if (ev.type == PTL_EVENT_PUT) {
 			if (ev.rlength + 1 >= sizeof(data)) {
 				fprintf(stderr,
 					"The received message is too long to be entirely readed\n");
 			}
-			printf("Message received : \n");
-			printf("   header :  %ld \n", ev.hdr_data);
-			printf("   message : %s \n", (char *)ev.start);
+			//printf("Message received : \n");
+			//printf("   header :  %ld \n", ev.hdr_data);
+			//printf("   message : %s \n", (char *)ev.start);
 		}
 		num_messages--;
 	}

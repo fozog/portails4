@@ -1,0 +1,8 @@
+resultclient1.txt
+resultserver1.txt
+.vscode/launch.json
+tests/build.ninja
+tests/meson-info/*
+tests/meson-logs/*
+tests/meson-private/*
+tests/compile_commands.json

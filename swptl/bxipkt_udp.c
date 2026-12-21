@@ -120,6 +120,7 @@ struct bxipkt_iface {
 struct bxipkt_udp_ctx {
 	int mtu;
 	uint32_t net;
+	uint32_t net_mask;
 };
 
 /* Library initialization. */
@@ -129,6 +130,10 @@ int bxipktudp_libinit(struct bxipkt_options *o, struct bxipkt_ctx *ctx)
 	struct in_addr addr;
 	struct bxipkt_udp_options *opts = (struct bxipkt_udp_options *)o;
 	struct bxipkt_udp_ctx *udp_ctx;
+	const char *slash, *p;
+	char ip[INET_ADDRSTRLEN];
+	size_t ip_len;
+	unsigned int mask_bits;
 
 	bxipkt_debug = opts->global.debug;
 
@@ -141,13 +146,50 @@ int bxipktudp_libinit(struct bxipkt_options *o, struct bxipkt_ctx *ctx)
 	if (opts->default_mtu)
 		udp_ctx->mtu = ETHERMTU;
 
-	if (inet_aton(opts->ip, &addr) != 0) {
-		udp_ctx->net = ntohl(addr.s_addr);
-	} else {
-		LOGN(0, "%s: invalid network address: %s\n", __func__, opts->ip);
-		ret = PTL_FAIL;
-	}
+	if (opts->ip == NULL)
+		goto invalid_address;
 
+	slash = strchr(opts->ip, '/');
+	ip_len = slash ? (size_t)(slash - opts->ip) : strlen(opts->ip);
+	if (ip_len == 0 || ip_len >= sizeof(ip))
+		goto invalid_address;
+	memcpy(ip, opts->ip, ip_len);
+	ip[ip_len] = '\0';
+	if (inet_aton(ip, &addr) == 0)
+		goto invalid_address;
+
+	udp_ctx->net = ntohl(addr.s_addr);
+	if (slash) {
+		p = slash + 1;
+		if (*p == '\0')
+			goto invalid_address;
+		mask_bits = 0;
+		for (; *p != '\0'; p++) {
+			if (*p < '0' || *p > '9')
+				goto invalid_address;
+			mask_bits = mask_bits * 10 + (*p - '0');
+			if (mask_bits > 32)
+				goto invalid_address;
+		}
+	} else if (IN_CLASSA(udp_ctx->net)) {
+		mask_bits = 8;
+	} else if (IN_CLASSB(udp_ctx->net)) {
+		mask_bits = 16;
+	} else if (IN_CLASSC(udp_ctx->net)) {
+		mask_bits = 24;
+	} else {
+		mask_bits = 32;
+	}
+	udp_ctx->net_mask = mask_bits ? UINT32_MAX << (32 - mask_bits) : 0;
+	udp_ctx->net &= udp_ctx->net_mask;
+	goto out;
+
+invalid_address:
+	LOGN(0, "%s: invalid network address: %s\n", __func__,
+	     opts->ip ? opts->ip : "(null)");
+	ret = PTL_FAIL;
+
+out:
 	if (ret != PTL_OK)
 		xfree(udp_ctx);
 	else
@@ -203,6 +245,9 @@ int bxipktudp_netconfig(struct bxipkt_iface *iface)
 	}
 
 	for (tmp = addrs; tmp != NULL; tmp = tmp->ifa_next) {
+
+		LOGN(4,"Checking interface: %s\n", tmp->ifa_name);
+
 		if (tmp->ifa_addr == NULL || tmp->ifa_addr->sa_family != AF_INET)
 			continue;
 
@@ -212,8 +257,9 @@ int bxipktudp_netconfig(struct bxipkt_iface *iface)
 		ifa_netmask = (struct sockaddr_in *)tmp->ifa_netmask;
 		iface->net_mask = ntohl(ifa_netmask->sin_addr.s_addr);
 
-		if (((iface->net_addr ^ udp_ctx->net) & iface->net_mask) == 0) {
-			dump_sockaddr_in(__func__, ifa_addr);
+		if ((iface->net_addr & udp_ctx->net_mask) == udp_ctx->net) {
+			LOGN(4, "%s: interface %s address=%s\n", __func__, tmp->ifa_name,
+			     inet_ntoa(ifa_addr->sin_addr));
 
 			if (!mtu)
 				mtu = bxipktudp_getmtu(tmp->ifa_name);
@@ -266,14 +312,13 @@ int bxipktudp_createsocket(struct bxipkt_iface *iface, int port, char *err_msg)
 		return sock;
 	}
 
-	dump_sockaddr_in(__func__, &server_address);
-
 	if ((bind(sock, (struct sockaddr *)&server_address, sizeof(server_address))) < 0) {
 		snprintf(err_msg, PTL_LOG_BUF_SIZE, "bind call error: %s", strerror(errno));
 		close(sock);
 		return -1;
 	}
 
+	dump_sockaddr_in(__func__, &server_address);
 	LOGN(3, "%s: sock=%d, port=%d\n", __func__, sock, port);
 
 	return sock;

@@ -32,6 +32,16 @@ test('init_queue', init_queue, is_parallel: false)
 test('put_to_self', put_to_self, is_parallel: false)
 test('search', search, is_parallel: false)
 test('get_id', get_id, is_parallel: false)
+default_network_env = environment()
+default_network_env.unset('PORTALS4_NET')
+test('get_id_default_network', get_id, env: default_network_env, is_parallel: false)
+test(
+  'get_id_invalid_network',
+  get_id,
+  env: ['PORTALS4_NET=127.0.0.0/24'],
+  should_fail: true,
+  is_parallel: false,
+)
 test('put_to_self_logical', put_to_self_logical, is_parallel: false)
 test('ping_pong', ping_pong, is_parallel: false, args: ['1'])
 test('reduce', reduce, is_parallel: false)

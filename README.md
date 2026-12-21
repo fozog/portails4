@@ -3,6 +3,14 @@
 Portals4 is a Network Programming Interface which allows high-performance network communication.
 This implementation uses UDP as a transport layer, other transports can be implemented easily.
 
+Set `PORTALS4_NET` to an IPv4 address with an optional CIDR prefix to select a
+local interface, for example `192.168.0.187/32` for a specific address or
+`192.168.0.0/16` for a subnet. Without a prefix, the classful IPv4 prefix is
+used: /8 for class A, /16 for class B, and /24 for class C. Addresses outside
+these classes default to /32. The selected interface's own netmask determines
+UDP node IDs and peer addressing. If `PORTALS4_NET` is unset, it defaults to
+`127.0.0.0/24`.
+
 
 This repository has been created following the Sandia specification for Portals 4.3.
 All the documentation about Portals functions can be found [on Sandia's website](https://www.sandia.gov/app/uploads/sites/144/2023/03/portals43.pdf).

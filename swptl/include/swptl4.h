@@ -48,7 +48,7 @@ struct bxipkt_udp_options {
 	struct bxipkt_options global;
 
 	bool default_mtu; /* Use the default MTU (ETHERMTU) */
-	const char *ip; /* IP address, must be provided */
+	const char *ip; /* IPv4 address with optional /prefix length, must be provided */
 };
 
 extern struct bxipkt_ops bxipkt_udp;

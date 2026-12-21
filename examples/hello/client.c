@@ -20,6 +20,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <signal.h>
+#include <stdint.h>
+#include <unistd.h>
 
 #include "portals4.h"
 #include "portals4_ext.h"
@@ -29,13 +34,75 @@
 /*
  * this file represent a client sendind a message to a server
  *
- * Usage: ./client <nid> <message>
+ * Usage: ./client <nid> <number of messages>
  *
  */
 
+#if defined(__i386__) || defined(__x86_64__)
+
+struct timing_stats {
+	uint64_t min;
+	uint64_t max;
+	long double total;
+};
+
+static volatile sig_atomic_t interrupted;
+
+static void on_sigint(int signo)
+{
+	(void)signo;
+	interrupted = 1;
+}
+
+static uint64_t read_ticks(void)
+{
+	uint32_t lo, hi;
+
+	__asm__ volatile("lfence\n\trdtsc\n\tlfence" : "=a"(lo), "=d"(hi) : : "memory");
+	return ((uint64_t)hi << 32) | lo;
+}
+
+static void record_timing(struct timing_stats *stats, uint64_t ticks, uint64_t count)
+{
+	if (count == 0 || ticks < stats->min)
+		stats->min = ticks;
+	if (count == 0 || ticks > stats->max)
+		stats->max = ticks;
+	stats->total += ticks;
+}
+
+static void print_stats(const struct timing_stats *stats, uint64_t count)
+{
+	static const char *names[] = { "Send phase", "Send wait", "Ack wait", "Round trip" };
+	size_t i;
+
+	printf("\nCompleted messages: %" PRIu64 "\n", count);
+	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		if (count == 0)
+			printf("%s: no completed messages\n", names[i]);
+		else
+			printf("%s (TSC ticks): min=%" PRIu64 " max=%" PRIu64 " avg=%.2Lf\n",
+			       names[i], stats[i].min, stats[i].max, stats[i].total / count);
+	}
+	fflush(stdout);
+}
+
+static int wait_event(ptl_handle_eq_t eqh, ptl_event_t *ev)
+{
+	int ret;
+	unsigned int which;
+
+	do {
+		if (interrupted)
+			return PTL_ABORTED;
+		ret = PtlEQPoll(&eqh, 1, 10, ev, &which);
+	} while (ret == PTL_EQ_EMPTY);
+	return ret;
+}
+
 int main(int argc, char **argv)
 {
-	int res;
+	int res = 0;
 	int ret;
 	ptl_handle_ni_t nih;
 	ptl_handle_eq_t eqh;
@@ -44,8 +111,12 @@ int main(int argc, char **argv)
 	ptl_md_t md;
 	ptl_hdr_data_t header_data = 1234;
 	ptl_process_t id_server = { .phys = { .pid = SERVER_PID, .nid = 0 } };
+	struct timing_stats stats[4] = { 0 };
+	struct sigaction sa = { 0 };
+	uint64_t count = 0;
+	uint64_t start, sent, send_event, ack_event;
 	long nid;
-	//char msg[PTL_EV_STR_SIZE];
+	long num_messages, n;
 	char *p;
 
 	if (argc < 3) {
@@ -53,18 +124,27 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	long num_messages = strtol(argv[2], &p, 10);
-	if (*p != '\0') {
-		fprintf(stderr, "An invalid character was found before the end of the string\n");
+	errno = 0;
+	num_messages = strtol(argv[2], &p, 10);
+	if (errno || p == argv[2] || *p != '\0' || num_messages < 0) {
+		fprintf(stderr, "Invalid number of messages: %s\n", argv[2]);
 		return 1;
 	}
 
+	errno = 0;
 	nid = strtol(argv[1], &p, 10);
-	if (*p != '\0') {
+	if (errno || p == argv[1] || *p != '\0') {
 		fprintf(stderr, "An invalid character was found before the end of the string\n");
 		return 1;
 	}
 	id_server.phys.nid = nid;
+
+	sa.sa_handler = on_sigint;
+	sigemptyset(&sa.sa_mask);
+	if (sigaction(SIGINT, &sa, NULL) != 0) {
+		perror("sigaction");
+		return 1;
+	}
 
 	printf("\n--- client interface --- \n \n");
 
@@ -84,10 +164,9 @@ int main(int argc, char **argv)
 
 	char message[100] = "Let's check this message that should be around 100 characters long for testing purposes";
 	size_t message_len = strlen(message) + 1;
-	size_t n = num_messages;
-	while (n-- > 0) 
-	{
-		if (n==0)	{
+	for (n = num_messages; n > 0 && !interrupted; n--) {
+		start = read_ticks();
+		if (n == 1) {
 			message[0] = '\0';
 			message_len = 1;
 		}
@@ -112,6 +191,9 @@ int main(int argc, char **argv)
 			goto eq_free;
 		}
 
+		if (interrupted)
+			goto md_release;
+
 		/* send the message to the server specified by id_server */
 		ret = PtlPut(mdh, 0, message_len, PTL_ACK_REQ, id_server, 0, 0, 0, NULL,
 				header_data);
@@ -120,40 +202,93 @@ int main(int argc, char **argv)
 			res = 1;
 			goto md_release;
 		}
+		sent = read_ticks();
 
 		/* wait to receive the send event message */
-		ret = PtlEQWait(eqh, &ev);
+		ret = wait_event(eqh, &ev);
+		send_event = read_ticks();
+		if (interrupted)
+			goto interrupted_inflight;
 		if (ret != PTL_OK) {
-			fprintf(stderr, "PtlEQWait failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
+			fprintf(stderr, "PtlEQPoll failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
 			res = 1;
 			goto md_release;
 		}
-		//PtlEvToStr(0, &ev, msg);
-		//printf("Event : %s", msg);
-		//printf("Message of length %ld sent ! \n", ev.mlength);
+		if (ev.type != PTL_EVENT_SEND || ev.ni_fail_type != PTL_NI_OK) {
+			fprintf(stderr, "Unexpected or failed send event: type=%d, failure=%d\n",
+				ev.type, ev.ni_fail_type);
+			res = 1;
+			goto md_release;
+		}
 
 		/* wait to receive the ack from our recipient */
-		ret = PtlEQWait(eqh, &ev);
-		//printf("\n");
+		ret = wait_event(eqh, &ev);
+		ack_event = read_ticks();
+		if (interrupted && ret != PTL_OK)
+			goto interrupted_inflight;
 		if (ret != PTL_OK) {
-			fprintf(stderr, "PtlEQWait failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
+			fprintf(stderr, "PtlEQPoll failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
 			res = 1;
 			goto md_release;
 		}
-		res = 0;
-		//PtlEvToStr(0, &ev, msg);
-		//printf("Event : %s", msg);
-		//printf("Message of length %ld received by the server ! \n\n", ev.mlength);
+		if (ev.type != PTL_EVENT_ACK || ev.ni_fail_type != PTL_NI_OK) {
+			fprintf(stderr, "Unexpected or failed ack event: type=%d, failure=%d\n",
+				ev.type, ev.ni_fail_type);
+			res = 1;
+			goto md_release;
+		}
+		record_timing(&stats[0], sent - start, count);
+		record_timing(&stats[1], send_event - sent, count);
+		record_timing(&stats[2], ack_event - send_event, count);
+		record_timing(&stats[3], ack_event - start, count);
+		count++;
+
+		ret = PtlMDRelease(mdh);
+		if (ret != PTL_OK) {
+			fprintf(stderr, "PtlMDRelease failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
+			res = 1;
+			goto ni_fini;
+		}
+		ret = PtlEQFree(eqh);
+		if (ret != PTL_OK) {
+			fprintf(stderr, "PtlEQFree failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
+			res = 1;
+			goto ni_fini;
+		}
 	}
+	goto ni_fini;
 
 md_release:
-	PtlMDRelease(mdh);
+	ret = PtlMDRelease(mdh);
+	if (ret != PTL_OK) {
+		fprintf(stderr, "PtlMDRelease failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
+		res = 1;
+		goto ni_fini;
+	}
 eq_free:
-	PtlEQFree(eqh);
+	ret = PtlEQFree(eqh);
+	if (ret != PTL_OK) {
+		fprintf(stderr, "PtlEQFree failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
+		res = 1;
+	}
 ni_fini:
 	PtlNIFini(nih);
 fini:
 	PtlFini();
 
-	return res;
+	print_stats(stats, count);
+	return interrupted ? 128 + SIGINT : res;
+
+interrupted_inflight:
+	print_stats(stats, count);
+	/* Releasing an in-flight MD can wait indefinitely for an unreachable peer. */
+	_exit(128 + SIGINT);
 }
+
+#else
+int main(void)
+{
+	fprintf(stderr, "The hello client requires x86 RDTSC support\n");
+	return 1;
+}
+#endif

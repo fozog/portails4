@@ -50,7 +50,7 @@ int main(int argc, char **argv)
 	ptl_le_t le;
 	char *p;
 	char msg[PTL_EV_STR_SIZE];
-	char data[50];
+	char data[256];
 	bool wait_for_ever = false;
 
 	if (argc < 2) {
@@ -149,7 +149,7 @@ int main(int argc, char **argv)
 		if (ev.type == PTL_EVENT_PUT) {
 			if (ev.rlength + 1 >= sizeof(data)) {
 				fprintf(stderr,
-					"The received message is too long to be entirely readed\n");
+					"The received message is too long to be entirely read\n");
 			}
 			//printf("Message received : \n");
 			//printf("   header :  %ld \n", ev.hdr_data);

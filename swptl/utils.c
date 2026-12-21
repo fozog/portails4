@@ -88,6 +88,7 @@ void *xcalloc(size_t count, size_t size, const char *tag)
 
 void xfree(void *p)
 {
+	LOGN(10, "xfree: freeing at %p\n", p);
 	free(p);
 }
 

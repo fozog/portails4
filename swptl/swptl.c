@@ -4181,7 +4181,7 @@ int swptl_func_eq_poll(struct swptl_ctx *ctx, const struct swptl_eq **eqhlist, u
 		if (size > 0) {
 			if (device_count == 0) {
 				device_cap = 8;
-				devices = calloc(device_cap, sizeof(void *));
+				devices = xcalloc(device_cap, sizeof(void *), "devices");
 
 				for (i = 0; i < size; i++)
 					swptl_add_dev(&devices, &device_count, &device_cap,
@@ -4200,7 +4200,7 @@ int swptl_func_eq_poll(struct swptl_ctx *ctx, const struct swptl_eq **eqhlist, u
 
 out:
 	if (device_cap != 0)
-		free(devices);
+		xfree(devices);
 
 	return rc;
 }
@@ -4296,7 +4296,7 @@ int swptl_func_ct_poll(struct swptl_ctx *ctx, const struct swptl_ct **cthlist,
 		if (size > 0) {
 			if (device_count == 0) {
 				device_cap = 8;
-				devices = calloc(device_cap, sizeof(void *));
+				devices = xcalloc(device_cap, sizeof(void *), "devices");
 
 				for (i = 0; i < size; i++)
 					swptl_add_dev(&devices, &device_count, &device_cap,
@@ -4315,7 +4315,7 @@ int swptl_func_ct_poll(struct swptl_ctx *ctx, const struct swptl_ct **cthlist,
 
 out:
 	if (device_cap != 0)
-		free(devices);
+		xfree(devices);
 
 	return rc;
 }

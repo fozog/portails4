@@ -374,11 +374,11 @@ void bxipktudp_buflist_done(struct bxipkt_buflist *l)
 	for (i = 0; i < l->count; i++) {
 		p = b->addr;
 		if (p)
-			free(p - BXIPKT_UDP_HDR_SIZE);
+			xfree(p - BXIPKT_UDP_HDR_SIZE);
 		b++;
 	}
 
-	free(l->pool_data);
+	xfree(l->pool_data);
 	l->pool_data = NULL;
 }
 
@@ -588,14 +588,14 @@ void bxipktudp_done(struct bxipkt_iface *iface)
 			iface->ipkts, iface->opkts, iface->iipkts, iface->iopkts);
 	}
 #endif
-	free(iface->rx_buf);
+	xfree(iface->rx_buf);
 	if (iface->sockfd >= 0) {
 		shutdown(iface->sockfd, SHUT_RDWR);
 		close(iface->sockfd);
 	}
 
 	bxipktudp_buflist_done(&iface->tx_buflist);
-	free(iface);
+	xfree(iface);
 }
 
 struct bxipkt_iface *bxipktudp_init(struct bxipkt_ctx *ctx, int service, int nic_iface, int uid,

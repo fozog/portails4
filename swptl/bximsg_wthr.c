@@ -308,10 +308,10 @@ void bximsg_fini_wthreads(void)
 		pthread_cond_destroy(&my_wthreads[i].cond);
 		pthread_mutex_destroy(&my_wthreads[i].mutex);
 		if (my_wthreads[i].wi_array)
-			free(my_wthreads[i].wi_array);
+			xfree(my_wthreads[i].wi_array);
 	}
 
-	free(my_wthreads);
+	xfree(my_wthreads);
 
 	bximsg_wthreads_init = false;
 }
@@ -404,7 +404,7 @@ static int init_wthread(struct wthread *wthread, unsigned int num_wi, pthread_at
 	return 0;
 
 free_wi_array:
-	free(wthread->wi_array);
+	xfree(wthread->wi_array);
 mutex_destroy:
 	pthread_mutex_destroy(&wthread->mutex);
 cond_destroy:

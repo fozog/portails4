@@ -45,11 +45,17 @@ int main(int argc, char **argv)
 	ptl_hdr_data_t header_data = 1234;
 	ptl_process_t id_server = { .phys = { .pid = SERVER_PID, .nid = 0 } };
 	long nid;
-	char msg[PTL_EV_STR_SIZE];
+	//char msg[PTL_EV_STR_SIZE];
 	char *p;
 
-	if (argc < 2) {
-		fprintf(stderr, "Usage: client <nid>\n not enough arguments\n");
+	if (argc < 3) {
+		fprintf(stderr, "Usage: client <nid> <number of messages>\n not enough arguments\n");
+		return 1;
+	}
+
+	long num_messages = strtol(argv[2], &p, 10);
+	if (*p != '\0') {
+		fprintf(stderr, "An invalid character was found before the end of the string\n");
 		return 1;
 	}
 
@@ -78,7 +84,7 @@ int main(int argc, char **argv)
 
 	char message[100] = "Let's check this message that should be around 100 characters long for testing purposes";
 	size_t message_len = strlen(message) + 1;
-	size_t n = 10;
+	size_t n = num_messages;
 	while (n-- > 0) 
 	{
 		if (n==0)	{
@@ -122,7 +128,7 @@ int main(int argc, char **argv)
 			res = 1;
 			goto md_release;
 		}
-		PtlEvToStr(0, &ev, msg);
+		//PtlEvToStr(0, &ev, msg);
 		//printf("Event : %s", msg);
 		//printf("Message of length %ld sent ! \n", ev.mlength);
 
@@ -135,7 +141,7 @@ int main(int argc, char **argv)
 			goto md_release;
 		}
 		res = 0;
-		PtlEvToStr(0, &ev, msg);
+		//PtlEvToStr(0, &ev, msg);
 		//printf("Event : %s", msg);
 		//printf("Message of length %ld received by the server ! \n\n", ev.mlength);
 	}

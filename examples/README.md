@@ -12,8 +12,8 @@ In this folder, you can find examples where the Portals functions are used.
 
 * **put_to_self_logical** : desmonstrate the sending of a message and its ack using a logical interface. 
 
-* **hello** : send an hello world from a client to a server (physical addressing). See the source files for a detailed usage.
-    - client : send a message and receive it's ack. Usage: `client <server nid> <message to send>`
+* **hello** : send messages from a client to a server (physical addressing). See the source files for a detailed usage.
+    - client : send messages and receive their acknowledgements. Usage: `client <server nid> <number of messages>`. On x86, it reports per-completed-message minimum, maximum and average TSC ticks for setup and send, send-event wait, acknowledgement wait, and total round trip. Ctrl-C prints statistics for completed messages; an interrupted in-flight operation is excluded. TSC ticks are not necessarily CPU clock cycles.
     - server : receive the message and read it. Usage `server [number of messages to wait]`
 
 * **search** : example to use PtlMESearch.

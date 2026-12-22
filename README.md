@@ -40,6 +40,14 @@ devices as needed. This is an initialization check only: Portals still uses
 the existing UDP transport. The hello client and server also initialize EAL;
 see the [examples README](./examples/README.md) for their arguments.
 
+EQ and MD objects use malloc by default. To use DPDK mempools instead, initialize
+EAL before `PtlInit` and set `PORTALS4_DPDK=true`. Each pool holds 1024 objects
+per library context, shared by its interfaces; allocation returns `PTL_NO_SPACE`
+when exhausted. Release Portals resources and call `PtlFini` before cleaning up
+EAL. Applications using the swptl API can also select
+`SWPTL_EQ_ALLOCATOR_DPDK` in `swptl_options.eq_allocator`. The hello client and
+server set `PORTALS4_DPDK=true` themselves after initializing EAL.
+
 ## How to test
 A [examples](./examples) folder is present on the root of the project.
 

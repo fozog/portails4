@@ -321,7 +321,7 @@ int main(int argc, char **argv)
     }
 
     int role = atoi(argv[1]);
-    unsigned num_workers = rte_lcore_count();
+    unsigned num_workers = rte_lcore_count() - 1; // launch core is not participating
     if (num_workers > MAX_WORKERS) num_workers = MAX_WORKERS;
 
     PTL_CHECK(PtlInit());
@@ -406,10 +406,10 @@ int main(int argc, char **argv)
         /* -----------------------------------------------------------------
          * INITIATOR RANK: Run Both Phases Across N Lcores
          * ----------------------------------------------------------------- */
-        if (argc < (int)(4 + num_workers - 1)) {
+        if (argc < (int)(4 + num_workers)) {
             rte_exit(EXIT_FAILURE,
                      "Initiator with %u lcores requires: 0 <msg_size> <target_nid> <pid_0> ... <pid_%u>\n",
-                     num_workers, num_workers - 1);
+                     num_workers, num_workers);
         }
 
         size_t msg_size = (size_t)atol(argv[2]);
@@ -430,7 +430,7 @@ int main(int argc, char **argv)
         uint64_t base_msgs = TOTAL_MESSAGES / num_workers;
         uint64_t rem_msgs  = TOTAL_MESSAGES % num_workers;
 
-        for (unsigned i = 0; i < num_workers -1; i++) {
+        for (unsigned i = 0; i < num_workers; i++) {
             w_ctx[i].worker_idx   = i;
             w_ctx[i].msgs_to_send = base_msgs + (i < rem_msgs ? 1 : 0);
             w_ctx[i].msg_size     = msg_size;

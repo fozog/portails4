@@ -8,6 +8,12 @@ dpdk_init = executable(
   dependencies: [portals_dep, dpdk_dep],
 )
 
+dpdk_core_bench = executable(
+  'dpdk_core_bench',
+  'dpdk_core_bench.c',
+  dependencies: [portals_dep, dpdk_dep],
+)
+
 init_queue = executable('init_queue', 'init_queue.c', dependencies: portals_dep)
 
 put_to_self = executable(
@@ -73,7 +79,7 @@ test(
   'hello',
   hello,
   args: [dpdk_test_script, hello_server, hello_client],
-  env: ['PORTALS4_NET=127.0.0.0/24'],
+  env: ['PORTALS4_NET=127.0.0.0/24', 'PORTALS4_DPDK=invalid'],
   is_parallel: false,
 )
 test('get_matching', get_matching, is_parallel: false)

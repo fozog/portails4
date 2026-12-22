@@ -33,6 +33,9 @@
 #include <stdbool.h>
 #include <stdatomic.h>
 
+#include <rte_errno.h>
+#include <rte_mempool.h>
+
 #include "swptl.h"
 #include "bximsg.h"
 #include "timo.h"
@@ -57,6 +60,11 @@
 
 #define SWPTL_MAX_FDS 1024
 #define SWPTL_DEV_NMAX 1024
+#define SWPTL_EQ_POOL_SIZE 1024
+#define SWPTL_MD_POOL_SIZE 1024
+
+#define DEVICE_CAP_COUNT	8
+
 
 int swptl_ct_cmd(int, struct swptl_ct *, ptl_size_t, ptl_size_t);
 void swptl_snd_qstart(struct swptl_ni *, struct swptl_sodata *, struct swptl_query *);
@@ -104,6 +112,14 @@ void swptl_options_set_default(struct swptl_options *opts)
 	char *end;
 	long value;
 	const char *env = getenv("PORTALS4_DEBUG");
+	const char *is_dpdk = getenv("PORTALS4_DPDK");
+
+	if (is_dpdk == NULL || strcmp(is_dpdk, "0") == 0)
+		opts->eq_allocator = SWPTL_EQ_ALLOCATOR_MALLOC;
+	else if (strcmp(is_dpdk, "true") == 0)
+		opts->eq_allocator = SWPTL_EQ_ALLOCATOR_DPDK;
+	else
+		opts->eq_allocator = SWPTL_EQ_ALLOCATOR_INVALID;
 
 	if (env == NULL || *env == '\0') {
 		opts->debug = 0;
@@ -119,6 +135,54 @@ void swptl_options_set_default(struct swptl_options *opts)
 	}
 
 	opts->debug = (int)value;
+}
+
+static inline struct swptl_eq *swptl_eq_alloc(struct swptl_ctx *ctx)
+{
+	void *eq;
+
+	if (ctx->opts.eq_allocator == SWPTL_EQ_ALLOCATOR_MALLOC)
+		return xmalloc(sizeof(struct swptl_eq), "swptl_eq");
+	if (rte_mempool_get(ctx->eq_pool, &eq) != 0)
+		return NULL;
+	//printf("swptl_eq_alloc()\n");
+	return eq;
+}
+
+static inline void swptl_eq_free(struct swptl_eq *eq)
+{
+	struct swptl_ctx *ctx = eq->ni->dev->ctx;
+
+	if (ctx->opts.eq_allocator == SWPTL_EQ_ALLOCATOR_MALLOC)
+		xfree(eq);
+	else {
+		rte_mempool_put(ctx->eq_pool, eq);
+		//printf("swptl_eq_free()\n");
+	}
+}
+
+static inline struct swptl_md *swptl_md_alloc(struct swptl_ctx *ctx)
+{
+	void *md;
+
+	if (ctx->opts.eq_allocator == SWPTL_EQ_ALLOCATOR_MALLOC)
+		return xmalloc(sizeof(struct swptl_md), "swptl_md");
+	if (rte_mempool_get(ctx->md_pool, &md) != 0)
+		return NULL;
+	//printf("swptl_eq_alloc()\n");
+	return md;
+}
+
+static inline void swptl_md_free(struct swptl_md *md)
+{
+	struct swptl_ctx *ctx = md->ni->dev->ctx;
+
+	if (ctx->opts.eq_allocator == SWPTL_EQ_ALLOCATOR_MALLOC)
+		xfree(md);
+	else {
+		rte_mempool_put(ctx->md_pool, md);
+		//printf("swptl_md_free()\n");
+	}
 }
 
 /*
@@ -1096,7 +1160,7 @@ void swptl_eq_init(struct swptl_eq *eq, struct swptl_ni *ni, size_t len)
 static void swptl_eq_unref(struct swptl_eq *eq)
 {
 	if (--eq->refs <= 0)
-		xfree(eq);
+		swptl_eq_free(eq);
 }
 
 /*
@@ -3582,9 +3646,9 @@ int swptl_func_ni_init(struct swptl_dev *dev, unsigned int flags,
 		actual_lim->features = PTL_TARGET_BIND_INACCESSIBLE | PTL_TOTAL_DATA_ORDERING;
 		actual_lim->max_entries = ni->nme;
 		actual_lim->max_unexpected_headers = ni->nunex;
-		actual_lim->max_mds = INT_MAX;
+		actual_lim->max_mds = dev->ctx->md_pool ? SWPTL_MD_POOL_SIZE : INT_MAX;
 		actual_lim->max_cts = INT_MAX;
-		actual_lim->max_eqs = INT_MAX;
+		actual_lim->max_eqs = dev->ctx->eq_pool ? SWPTL_EQ_POOL_SIZE : INT_MAX;
 		actual_lim->max_pt_index = ni->npte;
 		actual_lim->max_list_size = INT_MAX;
 		actual_lim->max_triggered_ops = ni->ntrig;
@@ -3630,7 +3694,7 @@ int swptl_func_ni_fini(struct swptl_ni *ni)
 
 	while ((md = ni->md_list) != NULL) {
 		swptl_md_done(md);
-		xfree(md);
+		swptl_md_free(md);
 	}
 	for (i = 0; i < ni->npte; i++) {
 		pte = ni->pte[i];
@@ -3694,9 +3758,41 @@ int swptl_func_libinit(struct swptl_options *opts, struct bximsg_options *msg_op
 
 	ctx->dump_pending = false;
 	ctx->opts = *opts;
+	ctx->eq_pool = NULL;
+	ctx->md_pool = NULL;
 	ctx->devs = NULL;
 	atomic_store_explicit(&ctx->aborting, false, memory_order_relaxed);
 	timo_init(&ctx->timo);
+
+	if (opts->eq_allocator == SWPTL_EQ_ALLOCATOR_DPDK) {
+		char name[RTE_MEMPOOL_NAMESIZE];
+
+		snprintf(name, sizeof(name), "swptl_eq_%p", (void *)ctx);
+		ctx->eq_pool = rte_mempool_create(name, SWPTL_EQ_POOL_SIZE,
+						  sizeof(struct swptl_eq), 0, 0,
+						  NULL, NULL, NULL, NULL,
+						  SOCKET_ID_ANY, 0);
+		if (ctx->eq_pool == NULL) {
+			ptl_log("swptl: cannot create EQ mempool: %s\n", rte_strerror(rte_errno));
+			ret = PTL_NO_SPACE;
+			goto free_ctx;
+		}
+
+		snprintf(name, sizeof(name), "swptl_md_%p", (void *)ctx);
+		ctx->md_pool = rte_mempool_create(name, SWPTL_MD_POOL_SIZE,
+						  sizeof(struct swptl_md), 0, 0,
+						  NULL, NULL, NULL, NULL,
+						  SOCKET_ID_ANY, 0);
+		if (ctx->md_pool == NULL) {
+			ptl_log("swptl: cannot create MD mempool: %s\n", rte_strerror(rte_errno));
+			ret = PTL_NO_SPACE;
+			goto free_ctx;
+		}
+	} else if (opts->eq_allocator != SWPTL_EQ_ALLOCATOR_MALLOC) {
+		ptl_log("swptl: invalid EQ allocator (use malloc or dpdk)\n");
+		ret = PTL_ARG_INVALID;
+		goto free_ctx;
+	}
 
 	if (ctx->opts.debug > swptl_verbose)
 		swptl_verbose = ctx->opts.debug;
@@ -3707,6 +3803,7 @@ int swptl_func_libinit(struct swptl_options *opts, struct bximsg_options *msg_op
 
 	ret = pthread_mutex_init(&ctx->init_mutex, NULL);
 	if (ret != 0) {
+		bximsg_libfini(&ctx->msg_ctx);
 		ret = PTL_FAIL;
 		goto free_ctx;
 	}
@@ -3730,8 +3827,12 @@ int swptl_func_libinit(struct swptl_options *opts, struct bximsg_options *msg_op
 	return PTL_OK;
 
 free_ctx:
+	if (ctx->md_pool)
+		rte_mempool_free(ctx->md_pool);
+	if (ctx->eq_pool)
+		rte_mempool_free(ctx->eq_pool);
 	xfree(ctx);
-
+	ptl_mutex_unlock(&swptl_lib_init_mutex, __func__);
 	return ret;
 }
 
@@ -3751,6 +3852,14 @@ void swptl_func_libfini(struct swptl_ctx *ctx)
 	}
 
 	bximsg_libfini(&ctx->msg_ctx);
+	if (ctx->md_pool) {
+		rte_mempool_free(ctx->md_pool);
+		ctx->md_pool = NULL;
+	}
+	if (ctx->eq_pool) {
+		rte_mempool_free(ctx->eq_pool);
+		ctx->eq_pool = NULL;
+	}
 
 	ptl_mutex_lock(&swptl_lib_init_mutex, __func__);
 
@@ -3936,7 +4045,10 @@ int swptl_func_md_bind(struct swptl_ni *ni, const struct swptl_md_params *mdpar,
 {
 	struct swptl_md *md;
 
-	md = xmalloc(sizeof(struct swptl_md), "swptl_md");
+	*retmd = NULL;
+	md = swptl_md_alloc(ni->dev->ctx);
+	if (!md)
+		return PTL_NO_SPACE;
 	ptl_mutex_lock(&ni->dev->lock, __func__);
 	swptl_md_init(md, ni, mdpar->start, mdpar->length, mdpar->eq_handle, mdpar->ct_handle,
 		      mdpar->options);
@@ -3952,7 +4064,7 @@ int swptl_func_md_release(struct swptl_md *md)
 	ptl_mutex_lock(&ni->dev->lock, __func__);
 	swptl_md_done(md);
 	ptl_mutex_unlock(&ni->dev->lock, __func__);
-	xfree(md);
+	swptl_md_free(md);
 	return PTL_OK;
 }
 
@@ -4068,7 +4180,10 @@ int swptl_func_eq_alloc(struct swptl_ni *ni, ptl_size_t count, struct swptl_eq *
 {
 	struct swptl_eq *eq;
 
-	eq = xmalloc(sizeof(struct swptl_eq), "swptl_eq");
+	*reteq = NULL;
+	eq = swptl_eq_alloc(ni->dev->ctx);
+	if (!eq)
+		return PTL_NO_SPACE;
 	ptl_mutex_lock(&ni->dev->lock, __func__);
 	swptl_eq_init(eq, ni, count);
 	ptl_mutex_unlock(&ni->dev->lock, __func__);
@@ -4180,7 +4295,7 @@ int swptl_func_eq_poll(struct swptl_ctx *ctx, const struct swptl_eq **eqhlist, u
 
 		if (size > 0) {
 			if (device_count == 0) {
-				device_cap = 8;
+				device_cap = DEVICE_CAP_COUNT;
 				devices = xcalloc(device_cap, sizeof(void *), "devices");
 
 				for (i = 0; i < size; i++)
@@ -4295,7 +4410,7 @@ int swptl_func_ct_poll(struct swptl_ctx *ctx, const struct swptl_ct **cthlist,
 
 		if (size > 0) {
 			if (device_count == 0) {
-				device_cap = 8;
+				device_cap = DEVICE_CAP_COUNT;
 				devices = xcalloc(device_cap, sizeof(void *), "devices");
 
 				for (i = 0; i < size; i++)

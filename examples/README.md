@@ -16,7 +16,8 @@ In this folder, you can find examples where the Portals functions are used.
 * **put_to_self_logical** : desmonstrate the sending of a message and its ack using a logical interface. 
 
 * **hello** : send messages from a client to a server (physical addressing).
-  Both programs initialize DPDK EAL; put EAL options before `--` and application
+  Both programs initialize DPDK EAL and select the DPDK EQ and MD allocators,
+  overriding `PORTALS4_DPDK`; put EAL options before `--` and application
   arguments after it. Use suitable separate DPDK configurations when running
   both processes. For example, without huge pages or PCI devices, and with an
   allowed CPU number substituted for `<cpu>`:

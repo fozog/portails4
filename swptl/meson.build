@@ -23,10 +23,12 @@ swptl_static = static_library(
     '-Wno-discarded-qualifiers',
     '-Wno-missing-prototypes',
   ],
+  dependencies: dpdk_dep,
   include_directories: [portals4_headers],
 )
 
 swptl_dep = declare_dependency(
   link_with: swptl_static,
   include_directories: swptl_headers,
+  dependencies: dpdk_dep,
 )

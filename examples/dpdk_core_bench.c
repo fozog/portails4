@@ -2,7 +2,7 @@
 
 /*
 
-In the context of  `numactl --hardware`:
+#In the context of  `numactl --hardware`:
 available: 2 nodes (0-1)
 node 0 cpus: 0 2 4 6 8 10 12 14 16 18 20 22 24 26 28 30
 node 0 size: 96329 MB
@@ -11,15 +11,21 @@ node 1 cpus: 1 3 5 7 9 11 13 15 17 19 21 23 25 27 29 31
 node 1 size: 92665 MB
 node 1 free: 84829 MB
 
-Linux kernel boot parameters:
+#Linux kernel boot parameters:
 GRUB_CMDLINE_LINUX_DEFAULT="default_hugepagesz=1G hugepagesz=1G hugepages=0:24,1:4 isolcpus=20,22,24,26,28,30  nohz_full=20,22,24,26,28,30 rcu_nocbs=20,22,24,26,28,30 intel_iommu=on iommu=pt"
 
-For Portails4: that uses the Kernel stack, lets increase the maximum socket buffer sizes:
+#non-root DPDK app
+sudo groupadd -f dpdk
+sudo usermod -aG dpdk $USER
+sudo chown root:dpdk /dev/hugepages
+sudo chmod 2770 /dev/hugepages
+
+#For Portails4: that uses the Kernel stack, lets increase the maximum socket buffer sizes:
 sudo sysctl -w net.core.rmem_max=67108864
 sudo sysctl -w net.core.wmem_max=67108864
 
-Launch:
-sudo nice -20 numactl --physcpubind=20,22,24,26,28,30 build/examples/dpdk_core_bench -l 20,22,24,26,28,30 -- <nid>
+#Launch:
+sudo nice -20 numactl --physcpubind=20,22,24,26,28,30 build/examples/dpdk_core_bench -l 20,22,24,26,28,30 -- 0 500 <nid>
 
 */
 
@@ -51,7 +57,7 @@ sudo nice -20 numactl --physcpubind=20,22,24,26,28,30 build/examples/dpdk_core_b
 #define POOL_CACHE_SIZE     512                // Lockless per-lcore cache size
 
 #define TARGET_BUF_SIZE  (16ULL * 1024 * 1024) // 16 MB per target lcore
-#define PT_INDEX         1
+
 
 #define PTL_CHECK(call) do { \
     int _rc = (call); \
@@ -122,8 +128,8 @@ static int target_lcore_main(void *arg) {
     PTL_CHECK(PtlGetId(ni_h, &my_id));
 
     ptl_pt_index_t pt_idx;
-    PTL_CHECK(PtlPTAlloc(ni_h, 0, PTL_EQ_NONE, PT_INDEX, &pt_idx));
-
+    PTL_CHECK(PtlPTAlloc(ni_h, 0, PTL_EQ_NONE, PTL_PT_ANY, &pt_idx));
+    
     ptl_handle_ct_t target_ct;
     PTL_CHECK(PtlCTAlloc(ni_h, &target_ct));
 
@@ -139,7 +145,7 @@ static int target_lcore_main(void *arg) {
     };
 
     ptl_handle_le_t le_h;
-    PTL_CHECK(PtlLEAppend(ni_h, PT_INDEX, &le, PTL_PRIORITY_LIST, NULL, &le_h));
+    PTL_CHECK(PtlLEAppend(ni_h, pt_idx, &le, PTL_PRIORITY_LIST, NULL, &le_h));
 
     ctx->nid = my_id.phys.nid;
     ctx->pid = my_id.phys.pid;
@@ -151,7 +157,7 @@ static int target_lcore_main(void *arg) {
 
     PtlLEUnlink(le_h);
     PtlCTFree(target_ct);
-    PtlPTFree(ni_h, PT_INDEX);
+    PtlPTFree(ni_h, pt_idx);
     rte_free(rx_buf);
     PtlNIFini(ni_h);
     return 0;
@@ -236,7 +242,7 @@ static int initiator_lcore_main(void *arg) {
                     };
                     PTL_CHECK(PtlMDBind(ni_h, &md, &ring_mds[head]));
                     PTL_CHECK(PtlPut(ring_mds[head], 0, msg_size, PTL_NO_ACK_REQ,
-                                     ctx->target_id, PT_INDEX, 0, remote_off, NULL, 0));
+                                     ctx->target_id, PTL_PT_ANY, 0, remote_off, NULL, 0));
                     ring_bufs[head] = buf;
                 } else {
                     uint8_t *buf = (uint8_t *)bulk_tmp[i];
@@ -245,7 +251,7 @@ static int initiator_lcore_main(void *arg) {
 
                     ptl_size_t local_off = (ptl_size_t)(buf - ctx->pool_base);
                     PTL_CHECK(PtlPut(pool_md_h, local_off, msg_size, PTL_NO_ACK_REQ,
-                                     ctx->target_id, PT_INDEX, 0, remote_off, NULL, 0));
+                                     ctx->target_id, PTL_PT_ANY, 0, remote_off, NULL, 0));
                     ring_bufs[head] = buf;
                 }
 
@@ -334,6 +340,7 @@ int main(int argc, char **argv)
             t_ctx[idx].worker_idx = idx;
             t_ctx[idx].expected_msgs = base_msgs + (idx < rem_msgs ? 1 : 0);
             atomic_init(&t_ctx[idx].ready, false);
+            printf("launching a target_lcore_main on lcore %u\n", lcore_id);
             rte_eal_remote_launch(target_lcore_main, &t_ctx[idx], lcore_id);
             idx++;
         }
@@ -351,12 +358,15 @@ int main(int argc, char **argv)
         // Initialize main lcore's endpoint before printing the command line
         ptl_handle_ni_t ni_h;
         ptl_process_t my_id;
+
         PTL_CHECK(PtlNIInit(PTL_IFACE_DEFAULT, PTL_NI_PHYSICAL | PTL_NI_NO_MATCHING,
                             PTL_PID_ANY, NULL, NULL, &ni_h));
         PTL_CHECK(PtlGetId(ni_h, &my_id));
 
+        lcore_id = rte_lcore_id();
+        printf("main lcore id: %u\n", lcore_id);
         ptl_pt_index_t pt_idx;
-        PTL_CHECK(PtlPTAlloc(ni_h, 0, PTL_EQ_NONE, PT_INDEX, &pt_idx));
+        PTL_CHECK(PtlPTAlloc(ni_h, 0, PTL_EQ_NONE, PTL_PT_ANY, &pt_idx));
         ptl_handle_ct_t target_ct;
         PTL_CHECK(PtlCTAlloc(ni_h, &target_ct));
 
@@ -367,7 +377,7 @@ int main(int argc, char **argv)
             .options = PTL_LE_OP_PUT | PTL_LE_EVENT_CT_COMM | PTL_LE_EVENT_SUCCESS_DISABLE
         };
         ptl_handle_le_t le_h;
-        PTL_CHECK(PtlLEAppend(ni_h, PT_INDEX, &le, PTL_PRIORITY_LIST, NULL, &le_h));
+        PTL_CHECK(PtlLEAppend(ni_h, pt_idx, &le, PTL_PRIORITY_LIST, NULL, &le_h));
 
         t_ctx[idx].nid = my_id.phys.nid;
         t_ctx[idx].pid = my_id.phys.pid;
@@ -389,14 +399,14 @@ int main(int argc, char **argv)
 
         PtlLEUnlink(le_h);
         PtlCTFree(target_ct);
-        PtlPTFree(ni_h, PT_INDEX);
+        PtlPTFree(ni_h, pt_idx);
         rte_free(rx_buf);
         PtlNIFini(ni_h);
     } else {
         /* -----------------------------------------------------------------
          * INITIATOR RANK: Run Both Phases Across N Lcores
          * ----------------------------------------------------------------- */
-        if (argc < (int)(4 + num_workers)) {
+        if (argc < (int)(4 + num_workers - 1)) {
             rte_exit(EXIT_FAILURE,
                      "Initiator with %u lcores requires: 0 <msg_size> <target_nid> <pid_0> ... <pid_%u>\n",
                      num_workers, num_workers - 1);
@@ -420,7 +430,7 @@ int main(int argc, char **argv)
         uint64_t base_msgs = TOTAL_MESSAGES / num_workers;
         uint64_t rem_msgs  = TOTAL_MESSAGES % num_workers;
 
-        for (unsigned i = 0; i < num_workers; i++) {
+        for (unsigned i = 0; i < num_workers -1; i++) {
             w_ctx[i].worker_idx   = i;
             w_ctx[i].msgs_to_send = base_msgs + (i < rem_msgs ? 1 : 0);
             w_ctx[i].msg_size     = msg_size;
@@ -434,8 +444,9 @@ int main(int argc, char **argv)
         printf("Benchmarking %llu PtlPut ops across %u lcores | Queue=%d | Watermark=%d | Size=%zu B\n\n",
                TOTAL_MESSAGES, num_workers, QUEUE_DEPTH, LOW_WATERMARK, msg_size);
 
-        for (int phase = 0; phase < 2; phase++) {
-            enum bench_mode mode = (phase == 0) ? MODE_VANILLA_MALLOC : MODE_DPDK_MEMPOOL;
+        //for (int phase = 0; phase < 2; phase++) 
+        {
+            enum bench_mode mode = MODE_DPDK_MEMPOOL;
             atomic_store(&g_start_barrier, 0);
 
             unsigned idx = 0;

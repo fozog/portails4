@@ -30,12 +30,14 @@ sudo nice -20 numactl --physcpubind=20,22,24,26,28,30 build/examples/dpdk_core_b
 */
 
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdbool.h>
 #include <stdatomic.h>
+#include <pthread.h>
 #include <portals4.h>
 
 #include <rte_eal.h>
@@ -48,8 +50,8 @@ sudo nice -20 numactl --physcpubind=20,22,24,26,28,30 build/examples/dpdk_core_b
  * Benchmark Configuration
  * ========================================================================= */
 #define TOTAL_MESSAGES   100000000ULL          // 100 Million total PtlPut ops
-#define QUEUE_DEPTH      1024                  // Max in-flight per lcore
-#define LOW_WATERMARK    200                   // Replenish when <= 200 in-flight
+#define QUEUE_DEPTH      1
+#define LOW_WATERMARK    1
 #define MAX_WORKERS      32
 
 #define POOL_OBJS_PER_LCORE 8192               // Generous headroom per lcore
@@ -57,7 +59,7 @@ sudo nice -20 numactl --physcpubind=20,22,24,26,28,30 build/examples/dpdk_core_b
 #define POOL_CACHE_SIZE     512                // Lockless per-lcore cache size
 
 #define TARGET_BUF_SIZE  (16ULL * 1024 * 1024) // 16 MB per target lcore
-
+#define STATS_INTERVAL_SECONDS 5
 
 #define PTL_CHECK(call) do { \
     int _rc = (call); \
@@ -76,12 +78,19 @@ enum bench_mode {
     MODE_DPDK_MEMPOOL   = 1
 };
 
+struct worker_stats {
+    atomic_uint_fast64_t completed;
+    atomic_bool done;
+};
+
 struct target_worker_ctx {
     unsigned        worker_idx;
     uint64_t        expected_msgs;
     ptl_nid_t       nid;
     ptl_pid_t       pid;
+    ptl_pt_index_t  pt_index;
     atomic_bool     ready;
+    struct worker_stats *stats;
 };
 
 struct init_worker_ctx {
@@ -90,13 +99,51 @@ struct init_worker_ctx {
     size_t              msg_size;
     enum bench_mode     mode;
     ptl_process_t       target_id;
+    ptl_pt_index_t      pt_index;
     struct rte_mempool *mp;
     uint8_t            *pool_base;
     size_t              pool_span;
     uint64_t            elapsed_cycles;
+    struct worker_stats *stats;
 };
 
-static atomic_int g_start_barrier = 0;
+static atomic_uint g_workers_ready = 0;
+static atomic_bool g_start = false;
+static pthread_mutex_t g_ni_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void init_worker_ni(ptl_handle_ni_t *ni_h) {
+    pthread_mutex_lock(&g_ni_mutex);
+    PTL_CHECK(PtlNIInit(PTL_IFACE_DEFAULT, PTL_NI_PHYSICAL | PTL_NI_NO_MATCHING,
+                        PTL_PID_ANY, NULL, NULL, ni_h));
+    pthread_mutex_unlock(&g_ni_mutex);
+}
+
+static void fini_worker_ni(ptl_handle_ni_t ni_h) {
+    pthread_mutex_lock(&g_ni_mutex);
+    PTL_CHECK(PtlNIFini(ni_h));
+    pthread_mutex_unlock(&g_ni_mutex);
+}
+
+static bool parse_target(const char *arg, struct init_worker_ctx *ctx) {
+    char *end;
+    unsigned long pid, pt_index;
+
+    if (*arg < '0' || *arg > '9')
+        return false;
+    errno = 0;
+    pid = strtoul(arg, &end, 10);
+    if (errno == ERANGE || pid > PTL_PID_MAX || *end != '/' ||
+        end[1] < '0' || end[1] > '9')
+        return false;
+    errno = 0;
+    pt_index = strtoul(end + 1, &end, 10);
+    if (errno == ERANGE || *end != '\0' || pt_index >= (ptl_pt_index_t)PTL_PT_ANY)
+        return false;
+
+    ctx->target_id.phys.pid = (ptl_pid_t)pid;
+    ctx->pt_index = (ptl_pt_index_t)pt_index;
+    return true;
+}
 
 /* =========================================================================
  * Helper: Discover Contiguous Virtual Address Range of rte_mempool
@@ -116,15 +163,14 @@ static void mp_mem_cb(struct rte_mempool *mp __rte_unused, void *opaque,
 }
 
 /* =========================================================================
- * Target Worker Lcore (Dedicated NI + LE + bxipkt UDP Socket per Lcore)
+ * Target Worker Lcore
  * ========================================================================= */
 static int target_lcore_main(void *arg) {
     struct target_worker_ctx *ctx = (struct target_worker_ctx *)arg;
 
     ptl_handle_ni_t ni_h;
     ptl_process_t my_id;
-    PTL_CHECK(PtlNIInit(PTL_IFACE_DEFAULT, PTL_NI_PHYSICAL | PTL_NI_NO_MATCHING,
-                        PTL_PID_ANY, NULL, NULL, &ni_h));
+    init_worker_ni(&ni_h);
     PTL_CHECK(PtlGetId(ni_h, &my_id));
 
     ptl_pt_index_t pt_idx;
@@ -149,30 +195,39 @@ static int target_lcore_main(void *arg) {
 
     ctx->nid = my_id.phys.nid;
     ctx->pid = my_id.phys.pid;
+    ctx->pt_index = pt_idx;
     atomic_store(&ctx->ready, true);
 
-    // Wait for 2x messages (Phase 1: vanilla malloc + Phase 2: DPDK mempool)
-    ptl_ct_event_t ev;
-    PTL_CHECK(PtlCTWait(target_ct, 2ULL * ctx->expected_msgs, &ev));
+    uint64_t received = 0;
+    while (received < ctx->expected_msgs) {
+        ptl_ct_event_t ev;
+        PTL_CHECK(PtlCTGet(target_ct, &ev));
+        if (ev.failure)
+            rte_exit(EXIT_FAILURE, "[Lcore %u] Target receive failed (%lu failures)\n",
+                     rte_lcore_id(), (unsigned long)ev.failure);
+        if (received != ev.success) {
+            received = ev.success;
+            atomic_store_explicit(&ctx->stats->completed, received, memory_order_relaxed);
+        }
+    }
 
-    PtlLEUnlink(le_h);
-    PtlCTFree(target_ct);
-    PtlPTFree(ni_h, pt_idx);
+    PTL_CHECK(PtlLEUnlink(le_h));
+    PTL_CHECK(PtlCTFree(target_ct));
+    PTL_CHECK(PtlPTFree(ni_h, pt_idx));
     rte_free(rx_buf);
-    PtlNIFini(ni_h);
+    fini_worker_ni(ni_h);
+    atomic_store_explicit(&ctx->stats->done, true, memory_order_release);
     return 0;
 }
 
 /* =========================================================================
- * Initiator Worker Lcore (Dedicated NI + Sliding Window per Lcore)
+ * Initiator Worker Lcore (Sliding Window per Lcore)
  * ========================================================================= */
 static int initiator_lcore_main(void *arg) {
     struct init_worker_ctx *ctx = (struct init_worker_ctx *)arg;
 
-    // Dedicated NI per lcore -> zero swptl internal lock contention
     ptl_handle_ni_t ni_h;
-    PTL_CHECK(PtlNIInit(PTL_IFACE_DEFAULT, PTL_NI_PHYSICAL | PTL_NI_NO_MATCHING,
-                        PTL_PID_ANY, NULL, NULL, &ni_h));
+    init_worker_ni(&ni_h);
 
     ptl_handle_ct_t send_ct;
     PTL_CHECK(PtlCTAlloc(ni_h, &send_ct));
@@ -202,8 +257,8 @@ static int initiator_lcore_main(void *arg) {
     const size_t msg_size = ctx->msg_size;
 
     // Synchronize start across all worker lcores
-    atomic_fetch_add(&g_start_barrier, 1);
-    while (atomic_load(&g_start_barrier) != 0) {
+    atomic_fetch_add(&g_workers_ready, 1);
+    while (!atomic_load(&g_start)) {
         rte_pause();
     }
 
@@ -219,7 +274,7 @@ static int initiator_lcore_main(void *arg) {
                 to_post = ctx->msgs_to_send - sent;
             }
 
-            if (ctx->mode == MODE_DPDK_MEMPOOL) {
+            if (ctx->mode == MODE_DPDK_MEMPOOL && to_post > 0) {
                 if (unlikely(rte_mempool_get_bulk(ctx->mp, bulk_tmp, to_post) < 0)) {
                     rte_exit(EXIT_FAILURE, "[Lcore %u] rte_mempool_get_bulk failed\n", rte_lcore_id());
                 }
@@ -242,7 +297,7 @@ static int initiator_lcore_main(void *arg) {
                     };
                     PTL_CHECK(PtlMDBind(ni_h, &md, &ring_mds[head]));
                     PTL_CHECK(PtlPut(ring_mds[head], 0, msg_size, PTL_NO_ACK_REQ,
-                                     ctx->target_id, PTL_PT_ANY, 0, remote_off, NULL, 0));
+                                     ctx->target_id, ctx->pt_index, 0, remote_off, NULL, 0));
                     ring_bufs[head] = buf;
                 } else {
                     uint8_t *buf = (uint8_t *)bulk_tmp[i];
@@ -251,7 +306,7 @@ static int initiator_lcore_main(void *arg) {
 
                     ptl_size_t local_off = (ptl_size_t)(buf - ctx->pool_base);
                     PTL_CHECK(PtlPut(pool_md_h, local_off, msg_size, PTL_NO_ACK_REQ,
-                                     ctx->target_id, PTL_PT_ANY, 0, remote_off, NULL, 0));
+                                     ctx->target_id, ctx->pt_index, 0, remote_off, NULL, 0));
                     ring_bufs[head] = buf;
                 }
 
@@ -263,6 +318,9 @@ static int initiator_lcore_main(void *arg) {
         // Advance swptl progress and harvest completed sends
         ptl_ct_event_t ev;
         PTL_CHECK(PtlCTGet(send_ct, &ev));
+        if (ev.failure)
+            rte_exit(EXIT_FAILURE, "[Lcore %u] Initiator send failed (%lu failures)\n",
+                     rte_lcore_id(), (unsigned long)ev.failure);
         uint64_t newly_done = ev.success - completed;
 
         if (newly_done > 0) {
@@ -280,6 +338,7 @@ static int initiator_lcore_main(void *arg) {
                 rte_mempool_put_bulk(ctx->mp, bulk_tmp, newly_done);
             }
             completed += newly_done;
+            atomic_store_explicit(&ctx->stats->completed, completed, memory_order_relaxed);
         }
     }
 
@@ -292,8 +351,62 @@ static int initiator_lcore_main(void *arg) {
     }
     free(ring_bufs);
     PTL_CHECK(PtlCTFree(send_ct));
-    PtlNIFini(ni_h);
+    fini_worker_ni(ni_h);
+    atomic_store_explicit(&ctx->stats->done, true, memory_order_release);
     return 0;
+}
+
+static void monitor_workers(const char *role, struct worker_stats *stats, unsigned num_workers,
+                            struct target_worker_ctx *targets) {
+    uint64_t previous_time = rte_get_timer_cycles();
+    uint64_t previous_completed = 0;
+    const uint64_t timer_hz = rte_get_timer_hz();
+    bool started = false;
+
+    for (;;) {
+        uint64_t completed = 0;
+        unsigned done = 0;
+        uint64_t now;
+
+        if (!started) {
+            bool ready = true;
+            if (targets) {
+                for (unsigned i = 0; i < num_workers; i++)
+                    ready = ready && atomic_load(&targets[i].ready);
+                if (ready) {
+                    printf("[Target] %u workers ready. Launch Initiator with:\n", num_workers);
+                    printf("  -- 0 <msg_size> %u", targets[0].nid);
+                    for (unsigned i = 0; i < num_workers; i++)
+                        printf(" %u/%u", targets[i].pid, targets[i].pt_index);
+                    printf("\n");
+                    fflush(stdout);
+                }
+            } else {
+                ready = atomic_load(&g_workers_ready) == num_workers;
+                if (ready)
+                    atomic_store(&g_start, true);
+            }
+            started = ready;
+        }
+
+        for (unsigned i = 0; i < num_workers; i++) {
+            done += atomic_load_explicit(&stats[i].done, memory_order_acquire);
+            completed += atomic_load_explicit(&stats[i].completed, memory_order_relaxed);
+        }
+        now = rte_get_timer_cycles();
+        if (now - previous_time >= STATS_INTERVAL_SECONDS * timer_hz) {
+            double elapsed = (double)(now - previous_time) / timer_hz;
+            double mpps = (double)(completed - previous_completed) / elapsed / 1e6;
+            printf("[%s] Completed: %llu | Rate: %.3f Mmsg/s | Workers finished: %u/%u\n",
+                   role, (unsigned long long)completed, mpps, done, num_workers);
+            fflush(stdout);
+            previous_time = now;
+            previous_completed = completed;
+        }
+        if (done == num_workers)
+            break;
+        rte_delay_us_sleep(10000);
+    }
 }
 
 /* =========================================================================
@@ -315,20 +428,28 @@ int main(int argc, char **argv)
         fprintf(stderr,
                 "Usage:\n"
                 "  Target   : %s <EAL args> -- 1\n"
-                "  Initiator: %s <EAL args> -- 0 <msg_size> <target_nid> <pid_0> [pid_1 ... pid_N-1]\n",
+                "  Initiator: %s <EAL args> -- 0 <msg_size> <target_nid> <pid_0>/<pt_index_0> ...\n",
                 argv[0], argv[0]);
         return 1;
     }
 
     int role = atoi(argv[1]);
     unsigned num_workers = rte_lcore_count() - 1; // launch core is not participating
-    if (num_workers > MAX_WORKERS) num_workers = MAX_WORKERS;
+    if (num_workers == 0 || num_workers > MAX_WORKERS)
+        rte_exit(EXIT_FAILURE, "Select a main lcore and between 1 and %u worker lcores\n",
+                 MAX_WORKERS);
 
     PTL_CHECK(PtlInit());
 
+    struct worker_stats stats[MAX_WORKERS];
+    for (unsigned i = 0; i < num_workers; i++) {
+        atomic_init(&stats[i].completed, 0);
+        atomic_init(&stats[i].done, false);
+    }
+
     if (role == 1) {
         /* -----------------------------------------------------------------
-         * TARGET RANK: Launch 1 Target Endpoint per EAL Lcore
+         * TARGET RANK: Launch one target worker per worker lcore
          * ----------------------------------------------------------------- */
         struct target_worker_ctx t_ctx[MAX_WORKERS] = {0};
         uint64_t base_msgs = TOTAL_MESSAGES / num_workers;
@@ -339,81 +460,48 @@ int main(int argc, char **argv)
         RTE_LCORE_FOREACH_WORKER(lcore_id) {
             t_ctx[idx].worker_idx = idx;
             t_ctx[idx].expected_msgs = base_msgs + (idx < rem_msgs ? 1 : 0);
+            t_ctx[idx].stats = &stats[idx];
             atomic_init(&t_ctx[idx].ready, false);
             printf("launching a target_lcore_main on lcore %u\n", lcore_id);
-            rte_eal_remote_launch(target_lcore_main, &t_ctx[idx], lcore_id);
+            if (rte_eal_remote_launch(target_lcore_main, &t_ctx[idx], lcore_id) != 0)
+                rte_exit(EXIT_FAILURE, "Failed to launch target worker on lcore %u\n", lcore_id);
             idx++;
         }
-        // Run worker 0 on main lcore
-        t_ctx[idx].worker_idx = idx;
-        t_ctx[idx].expected_msgs = base_msgs + (idx < rem_msgs ? 1 : 0);
-        atomic_init(&t_ctx[idx].ready, false);
-
-        // Spawn helper pthread or run main lcore directly after printing
-        // Here, main lcore runs worker `idx`; wait for workers 0..idx-1 to publish PIDs first
-        for (unsigned i = 0; i < idx; i++) {
-            while (!atomic_load(&t_ctx[i].ready)) rte_pause();
-        }
-
-        // Initialize main lcore's endpoint before printing the command line
-        ptl_handle_ni_t ni_h;
-        ptl_process_t my_id;
-
-        PTL_CHECK(PtlNIInit(PTL_IFACE_DEFAULT, PTL_NI_PHYSICAL | PTL_NI_NO_MATCHING,
-                            PTL_PID_ANY, NULL, NULL, &ni_h));
-        PTL_CHECK(PtlGetId(ni_h, &my_id));
-
-        lcore_id = rte_lcore_id();
-        printf("main lcore id: %u\n", lcore_id);
-        ptl_pt_index_t pt_idx;
-        PTL_CHECK(PtlPTAlloc(ni_h, 0, PTL_EQ_NONE, PTL_PT_ANY, &pt_idx));
-        ptl_handle_ct_t target_ct;
-        PTL_CHECK(PtlCTAlloc(ni_h, &target_ct));
-
-        void *rx_buf = rte_zmalloc("rx_buf_main", TARGET_BUF_SIZE, 2 * 1024 * 1024);
-        ptl_le_t le = {
-            .start = rx_buf, .length = TARGET_BUF_SIZE, .ct_handle = target_ct,
-            .uid = PTL_UID_ANY,
-            .options = PTL_LE_OP_PUT | PTL_LE_EVENT_CT_COMM | PTL_LE_EVENT_SUCCESS_DISABLE
-        };
-        ptl_handle_le_t le_h;
-        PTL_CHECK(PtlLEAppend(ni_h, pt_idx, &le, PTL_PRIORITY_LIST, NULL, &le_h));
-
-        t_ctx[idx].nid = my_id.phys.nid;
-        t_ctx[idx].pid = my_id.phys.pid;
-
-        printf("[Target] %u lcores ready. Launch Initiator with:\n", num_workers);
-        printf("  -- 0 <msg_size> %u", t_ctx[0].nid);
-        for (unsigned i = 0; i < num_workers; i++) {
-            printf(" %u", t_ctx[i].pid);
-        }
-        printf("\n");
-        fflush(stdout);
-
-        ptl_ct_event_t ev;
-        PTL_CHECK(PtlCTWait(target_ct, 2ULL * t_ctx[idx].expected_msgs, &ev));
+        monitor_workers("Target", stats, num_workers, t_ctx);
         rte_eal_mp_wait_lcore();
 
+        uint64_t received = 0;
+        for (unsigned i = 0; i < num_workers; i++)
+            received += atomic_load_explicit(&stats[i].completed, memory_order_relaxed);
         printf("[Target] All %u lcores finished receiving %llu messages.\n",
-               num_workers, TOTAL_MESSAGES * 2ULL);
-
-        PtlLEUnlink(le_h);
-        PtlCTFree(target_ct);
-        PtlPTFree(ni_h, pt_idx);
-        rte_free(rx_buf);
-        PtlNIFini(ni_h);
+               num_workers, (unsigned long long)received);
     } else {
         /* -----------------------------------------------------------------
-         * INITIATOR RANK: Run Both Phases Across N Lcores
+         * INITIATOR RANK: Launch one initiator worker per worker lcore
          * ----------------------------------------------------------------- */
         if (argc < (int)(4 + num_workers)) {
             rte_exit(EXIT_FAILURE,
-                     "Initiator with %u lcores requires: 0 <msg_size> <target_nid> <pid_0> ... <pid_%u>\n",
-                     num_workers, num_workers);
+                     "Initiator with %u lcores requires: 0 <msg_size> <target_nid> <pid_0>/<pt_index_0> ... <pid_%u>/<pt_index_%u>\n",
+                     num_workers, num_workers - 1, num_workers - 1);
         }
 
         size_t msg_size = (size_t)atol(argv[2]);
         ptl_nid_t target_nid = (ptl_nid_t)strtoul(argv[3], NULL, 10);
+
+        struct init_worker_ctx w_ctx[MAX_WORKERS] = {0};
+        uint64_t base_msgs = TOTAL_MESSAGES / num_workers;
+        uint64_t rem_msgs  = TOTAL_MESSAGES % num_workers;
+
+        for (unsigned i = 0; i < num_workers; i++) {
+            w_ctx[i].worker_idx = i;
+            w_ctx[i].msgs_to_send = base_msgs + (i < rem_msgs ? 1 : 0);
+            w_ctx[i].msg_size = msg_size;
+            w_ctx[i].target_id.phys.nid = target_nid;
+            w_ctx[i].stats = &stats[i];
+            if (!parse_target(argv[4 + i], &w_ctx[i]))
+                rte_exit(EXIT_FAILURE, "Invalid target '%s': expected <pid>/<pt_index>\n",
+                         argv[4 + i]);
+        }
 
         // Create shared multi-producer / multi-consumer DPDK mempool with per-lcore caches
         unsigned total_objs = rte_align32pow2(num_workers * POOL_OBJS_PER_LCORE);
@@ -426,16 +514,7 @@ int main(int argc, char **argv)
         struct mp_bounds bounds = { .start = UINTPTR_MAX, .end = 0 };
         rte_mempool_mem_iter(mp, mp_mem_cb, &bounds);
 
-        struct init_worker_ctx w_ctx[MAX_WORKERS] = {0};
-        uint64_t base_msgs = TOTAL_MESSAGES / num_workers;
-        uint64_t rem_msgs  = TOTAL_MESSAGES % num_workers;
-
         for (unsigned i = 0; i < num_workers; i++) {
-            w_ctx[i].worker_idx   = i;
-            w_ctx[i].msgs_to_send = base_msgs + (i < rem_msgs ? 1 : 0);
-            w_ctx[i].msg_size     = msg_size;
-            w_ctx[i].target_id.phys.nid = target_nid;
-            w_ctx[i].target_id.phys.pid = (ptl_pid_t)strtoul(argv[4 + i], NULL, 10);
             w_ctx[i].mp           = mp;
             w_ctx[i].pool_base    = (uint8_t *)bounds.start;
             w_ctx[i].pool_span    = bounds.end - bounds.start;
@@ -444,52 +523,31 @@ int main(int argc, char **argv)
         printf("Benchmarking %llu PtlPut ops across %u lcores | Queue=%d | Watermark=%d | Size=%zu B\n\n",
                TOTAL_MESSAGES, num_workers, QUEUE_DEPTH, LOW_WATERMARK, msg_size);
 
-        //for (int phase = 0; phase < 2; phase++) 
-        {
-            enum bench_mode mode = MODE_DPDK_MEMPOOL;
-            atomic_store(&g_start_barrier, 0);
-
-            unsigned idx = 0;
-            unsigned lcore_id;
-            RTE_LCORE_FOREACH_WORKER(lcore_id) {
-                w_ctx[idx].mode = mode;
-                rte_eal_remote_launch(initiator_lcore_main, &w_ctx[idx], lcore_id);
-                idx++;
-            }
-            w_ctx[idx].mode = mode;
-
-            // Wait for all worker lcores to finish PtlNIInit + PtlMDBind before releasing barrier
-            while (atomic_load(&g_start_barrier) < (int)idx) {
-                rte_pause();
-            }
-            // Main lcore participates as worker `idx`
-            atomic_store(&g_start_barrier, -1); // Signal workers (main skips barrier wait)
-
-            // Run main lcore's share directly without blocking on barrier
-            w_ctx[idx].elapsed_cycles = 0;
-            // Re-sync cleanly: reset barrier to 0 so workers proceed
-            atomic_store(&g_start_barrier, 0);
-            initiator_lcore_main(&w_ctx[idx]);
-
-            rte_eal_mp_wait_lcore();
-
-            uint64_t max_cycles = 0;
-            uint64_t sum_cycles = 0;
-            for (unsigned i = 0; i < num_workers; i++) {
-                if (w_ctx[i].elapsed_cycles > max_cycles) max_cycles = w_ctx[i].elapsed_cycles;
-                sum_cycles += w_ctx[i].elapsed_cycles;
-            }
-
-            double wall_sec = (double)max_cycles / rte_get_tsc_hz();
-            double agg_mpps = (TOTAL_MESSAGES / 1e6) / wall_sec;
-            double avg_cycles_per_msg = (double)sum_cycles / TOTAL_MESSAGES;
-
-            printf("[%s]\n", mode == MODE_VANILLA_MALLOC
-                   ? "Phase 1: Vanilla malloc + Per-Msg PtlMDBind"
-                   : "Phase 2: DPDK rte_mempool + Single Pre-Bound MD");
-            printf("  Wall Time : %6.3f s | Aggregate Rate: %6.2f Mpps | Avg Core Cost: %.1f cycles/msg\n\n",
-                   wall_sec, agg_mpps, avg_cycles_per_msg);
+        unsigned idx = 0;
+        unsigned lcore_id;
+        RTE_LCORE_FOREACH_WORKER(lcore_id) {
+            w_ctx[idx].mode = MODE_DPDK_MEMPOOL;
+            if (rte_eal_remote_launch(initiator_lcore_main, &w_ctx[idx], lcore_id) != 0)
+                rte_exit(EXIT_FAILURE, "Failed to launch initiator worker on lcore %u\n", lcore_id);
+            idx++;
         }
+        monitor_workers("Initiator", stats, num_workers, NULL);
+        rte_eal_mp_wait_lcore();
+
+        uint64_t max_cycles = 0;
+        uint64_t sum_cycles = 0;
+        for (unsigned i = 0; i < num_workers; i++) {
+            if (w_ctx[i].elapsed_cycles > max_cycles) max_cycles = w_ctx[i].elapsed_cycles;
+            sum_cycles += w_ctx[i].elapsed_cycles;
+        }
+
+        double wall_sec = (double)max_cycles / rte_get_tsc_hz();
+        double agg_mpps = (TOTAL_MESSAGES / 1e6) / wall_sec;
+        double avg_cycles_per_msg = (double)sum_cycles / TOTAL_MESSAGES;
+
+        printf("[DPDK rte_mempool + Single Pre-Bound MD]\n");
+        printf("  Wall Time : %6.3f s | Aggregate Rate: %6.2f Mpps | Avg Core Cost: %.1f cycles/msg\n\n",
+               wall_sec, agg_mpps, avg_cycles_per_msg);
 
         rte_mempool_free(mp);
     }

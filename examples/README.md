@@ -7,6 +7,14 @@ In this folder, you can find examples where the Portals functions are used.
 * **dpdk_init** : initialize DPDK EAL and Portals, then clean up both. See the
   root README for build requirements and an example invocation.
 
+* **dpdk_core_bench** : the target prints the initiator arguments, including one
+  `<pid>/<pt_index>` pair per worker. Pass those pairs unchanged after
+  `0 <msg_size> <target_nid>`, for example `0 500 1 1/0 2/3`. Run both
+  processes with the same number of worker lcores. The main lcore only launches
+  and monitors workers, reporting completed messages and interval throughput
+  every five seconds. Initiator buffers come from a shared DPDK mempool, with
+  one pre-bound memory descriptor per worker.
+
 * **get_id** : example to get our different id depending of the logical/physical interface.
 
 * **init_queue** : show the initalization of the interface, setup a buffer for incoming messages and get an event into the event queue.
@@ -21,8 +29,8 @@ In this folder, you can find examples where the Portals functions are used.
   arguments after it. Use suitable separate DPDK configurations when running
   both processes. For example, without huge pages or PCI devices, and with an
   allowed CPU number substituted for `<cpu>`:
-    - server: `server --lcores '0@<cpu>' --no-huge --no-pci --no-shconf --no-telemetry -- [number of messages]`
-    - client: `client --lcores '0@<cpu>' --no-huge --no-pci --no-shconf --no-telemetry -- <server nid> <number of messages>`
+    - server: `server --lcores '0@<cpu>' --no-pci -- [number of messages]`
+    - client: `client --lcores '0@<cpu>' --no-pci -- <server nid> <number of messages>`
 
   On x86, the client reports per-completed-message minimum, maximum and average
   TSC ticks for setup and send, send-event wait, acknowledgement wait, and total

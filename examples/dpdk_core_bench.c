@@ -49,7 +49,7 @@ sudo nice -20 numactl --physcpubind=20,22,24,26,28,30 build/examples/dpdk_core_b
 /* =========================================================================
  * Benchmark Configuration
  * ========================================================================= */
-#define TOTAL_MESSAGES   1000000ULL          // 100 Million total PtlPut ops
+#define TOTAL_MESSAGES   10000000ULL          // 100 Million total PtlPut ops
 #define QUEUE_DEPTH      10
 #define LOW_WATERMARK    1
 #define MAX_WORKERS      32
@@ -364,7 +364,7 @@ static void monitor_workers(const char *role, struct worker_stats *stats, unsign
         }
         if (done == num_workers)
             break;
-        rte_delay_us_sleep(10000);
+        rte_delay_us_sleep(3000);
     }
 }
 

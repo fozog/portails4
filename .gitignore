@@ -6,3 +6,7 @@ tests/meson-info/*
 tests/meson-logs/*
 tests/meson-private/*
 tests/compile_commands.json
+perf.data
+perf.data.old
+tests/dpdk_core_bench_args.c
+tests/dpdk_core_bench_monitor.c

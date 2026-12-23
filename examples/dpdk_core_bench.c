@@ -49,8 +49,8 @@ sudo nice -20 numactl --physcpubind=20,22,24,26,28,30 build/examples/dpdk_core_b
 /* =========================================================================
  * Benchmark Configuration
  * ========================================================================= */
-#define TOTAL_MESSAGES   100000000ULL          // 100 Million total PtlPut ops
-#define QUEUE_DEPTH      1
+#define TOTAL_MESSAGES   1000000ULL          // 100 Million total PtlPut ops
+#define QUEUE_DEPTH      10
 #define LOW_WATERMARK    1
 #define MAX_WORKERS      32
 
@@ -73,11 +73,6 @@ sudo nice -20 numactl --physcpubind=20,22,24,26,28,30 build/examples/dpdk_core_b
 /* =========================================================================
  * Shared Synchronization & Worker Contexts
  * ========================================================================= */
-enum bench_mode {
-    MODE_VANILLA_MALLOC = 0,
-    MODE_DPDK_MEMPOOL   = 1
-};
-
 struct worker_stats {
     atomic_uint_fast64_t completed;
     atomic_bool done;
@@ -97,7 +92,6 @@ struct init_worker_ctx {
     unsigned            worker_idx;
     uint64_t            msgs_to_send;
     size_t              msg_size;
-    enum bench_mode     mode;
     ptl_process_t       target_id;
     ptl_pt_index_t      pt_index;
     struct rte_mempool *mp;
@@ -233,22 +227,17 @@ static int initiator_lcore_main(void *arg) {
     PTL_CHECK(PtlCTAlloc(ni_h, &send_ct));
 
     void **ring_bufs = calloc(QUEUE_DEPTH, sizeof(void *));
-    ptl_handle_md_t *ring_mds = NULL;
-    ptl_handle_md_t pool_md_h = PTL_INVALID_HANDLE;
+    ptl_handle_md_t pool_md_h;
     void *bulk_tmp[QUEUE_DEPTH];
 
-    if (ctx->mode == MODE_VANILLA_MALLOC) {
-        ring_mds = calloc(QUEUE_DEPTH, sizeof(ptl_handle_md_t));
-    } else {
-        ptl_md_t pool_md = {
-            .start     = ctx->pool_base,
-            .length    = ctx->pool_span,
-            .options   = PTL_MD_EVENT_CT_SEND | PTL_MD_EVENT_SUCCESS_DISABLE,
-            .eq_handle = PTL_EQ_NONE,
-            .ct_handle = send_ct
-        };
-        PTL_CHECK(PtlMDBind(ni_h, &pool_md, &pool_md_h));
-    }
+    ptl_md_t pool_md = {
+        .start     = ctx->pool_base,
+        .length    = ctx->pool_span,
+        .options   = PTL_MD_EVENT_CT_SEND | PTL_MD_EVENT_SUCCESS_DISABLE,
+        .eq_handle = PTL_EQ_NONE,
+        .ct_handle = send_ct
+    };
+    PTL_CHECK(PtlMDBind(ni_h, &pool_md, &pool_md_h));
 
     uint64_t sent = 0;
     uint64_t completed = 0;
@@ -274,7 +263,7 @@ static int initiator_lcore_main(void *arg) {
                 to_post = ctx->msgs_to_send - sent;
             }
 
-            if (ctx->mode == MODE_DPDK_MEMPOOL && to_post > 0) {
+            if (to_post > 0) {
                 if (unlikely(rte_mempool_get_bulk(ctx->mp, bulk_tmp, to_post) < 0)) {
                     rte_exit(EXIT_FAILURE, "[Lcore %u] rte_mempool_get_bulk failed\n", rte_lcore_id());
                 }
@@ -283,32 +272,14 @@ static int initiator_lcore_main(void *arg) {
             for (uint64_t i = 0; i < to_post; i++) {
                 ptl_size_t remote_off = (head * POOL_OBJ_SIZE) % (TARGET_BUF_SIZE - POOL_OBJ_SIZE);
 
-                if (ctx->mode == MODE_VANILLA_MALLOC) {
-                    uint8_t *buf = (uint8_t *)malloc(msg_size);
-                    buf[0] = (uint8_t)sent;
-                    buf[msg_size - 1] = (uint8_t)(sent >> 8);
+                uint8_t *buf = (uint8_t *)bulk_tmp[i];
+                buf[0] = (uint8_t)sent;
+                buf[msg_size - 1] = (uint8_t)(sent >> 8);
 
-                    ptl_md_t md = {
-                        .start     = buf,
-                        .length    = msg_size,
-                        .options   = PTL_MD_EVENT_CT_SEND | PTL_MD_EVENT_SUCCESS_DISABLE,
-                        .eq_handle = PTL_EQ_NONE,
-                        .ct_handle = send_ct
-                    };
-                    PTL_CHECK(PtlMDBind(ni_h, &md, &ring_mds[head]));
-                    PTL_CHECK(PtlPut(ring_mds[head], 0, msg_size, PTL_NO_ACK_REQ,
-                                     ctx->target_id, ctx->pt_index, 0, remote_off, NULL, 0));
-                    ring_bufs[head] = buf;
-                } else {
-                    uint8_t *buf = (uint8_t *)bulk_tmp[i];
-                    buf[0] = (uint8_t)sent;
-                    buf[msg_size - 1] = (uint8_t)(sent >> 8);
-
-                    ptl_size_t local_off = (ptl_size_t)(buf - ctx->pool_base);
-                    PTL_CHECK(PtlPut(pool_md_h, local_off, msg_size, PTL_NO_ACK_REQ,
-                                     ctx->target_id, ctx->pt_index, 0, remote_off, NULL, 0));
-                    ring_bufs[head] = buf;
-                }
+                ptl_size_t local_off = (ptl_size_t)(buf - ctx->pool_base);
+                PTL_CHECK(PtlPut(pool_md_h, local_off, msg_size, PTL_NO_ACK_REQ,
+                                 ctx->target_id, ctx->pt_index, 0, remote_off, NULL, 0));
+                ring_bufs[head] = buf;
 
                 head = (head + 1) & (QUEUE_DEPTH - 1);
                 sent++;
@@ -324,19 +295,11 @@ static int initiator_lcore_main(void *arg) {
         uint64_t newly_done = ev.success - completed;
 
         if (newly_done > 0) {
-            if (ctx->mode == MODE_VANILLA_MALLOC) {
-                for (uint64_t i = 0; i < newly_done; i++) {
-                    PTL_CHECK(PtlMDRelease(ring_mds[tail]));
-                    free(ring_bufs[tail]);
-                    tail = (tail + 1) & (QUEUE_DEPTH - 1);
-                }
-            } else {
-                for (uint64_t i = 0; i < newly_done; i++) {
-                    bulk_tmp[i] = ring_bufs[tail];
-                    tail = (tail + 1) & (QUEUE_DEPTH - 1);
-                }
-                rte_mempool_put_bulk(ctx->mp, bulk_tmp, newly_done);
+            for (uint64_t i = 0; i < newly_done; i++) {
+                bulk_tmp[i] = ring_bufs[tail];
+                tail = (tail + 1) & (QUEUE_DEPTH - 1);
             }
+            rte_mempool_put_bulk(ctx->mp, bulk_tmp, newly_done);
             completed += newly_done;
             atomic_store_explicit(&ctx->stats->completed, completed, memory_order_relaxed);
         }
@@ -344,11 +307,7 @@ static int initiator_lcore_main(void *arg) {
 
     ctx->elapsed_cycles = rte_get_tsc_cycles() - t_start;
 
-    if (ctx->mode == MODE_DPDK_MEMPOOL) {
-        PTL_CHECK(PtlMDRelease(pool_md_h));
-    } else {
-        free(ring_mds);
-    }
+    PTL_CHECK(PtlMDRelease(pool_md_h));
     free(ring_bufs);
     PTL_CHECK(PtlCTFree(send_ct));
     fini_worker_ni(ni_h);
@@ -526,7 +485,6 @@ int main(int argc, char **argv)
         unsigned idx = 0;
         unsigned lcore_id;
         RTE_LCORE_FOREACH_WORKER(lcore_id) {
-            w_ctx[idx].mode = MODE_DPDK_MEMPOOL;
             if (rte_eal_remote_launch(initiator_lcore_main, &w_ctx[idx], lcore_id) != 0)
                 rte_exit(EXIT_FAILURE, "Failed to launch initiator worker on lcore %u\n", lcore_id);
             idx++;

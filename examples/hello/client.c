@@ -122,19 +122,6 @@ int main(int argc, char **argv)
 	long num_messages, n;
 	char *p;
 
-	ret = rte_eal_init(argc, argv);
-	if (ret < 0) {
-		fprintf(stderr, "rte_eal_init failed: %s\n", rte_strerror(rte_errno));
-		return EXIT_FAILURE;
-	}
-	if (setenv("PORTALS4_DPDK", "true", 1) != 0) {
-		perror("setenv PORTALS4_DPDK");
-		res = EXIT_FAILURE;
-		goto eal_cleanup;
-	}
-	argc -= ret;
-	argv += ret;
-
 	if (argc < 3) {
 		fprintf(stderr, "Usage: client [EAL options] -- <nid> <number of messages>\n");
 		res = EXIT_FAILURE;

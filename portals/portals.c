@@ -23,6 +23,8 @@
 #include <sys/types.h>
 
 #include "swptl4.h"
+#include <rte_eal.h>
+#include <rte_common.h>
 
 struct linked_list {
 	ptl_interface_t num_interface;
@@ -112,6 +114,21 @@ int PtlInit(void)
 	struct swptl_options opts;
 	struct bximsg_options msg_opts;
 	struct bxipkt_udp_options transport_opts;
+
+
+	char* DPDK_ARGS = getenv("PORTALS4_DPDK");
+	int dpdk_argc = 0;
+	char* dpdk_argv[64]; // assuming a maximum of 64 DPDK arguments
+	dpdk_argv[dpdk_argc++] = "protails4_dpdk";
+	if (DPDK_ARGS) {
+		char* token = strtok(DPDK_ARGS, " ");
+		while (token && dpdk_argc < 64) {
+			dpdk_argv[dpdk_argc++] = token;
+			token = strtok(NULL, " ");
+		}
+	}
+	int eal_args = rte_eal_init(dpdk_argc, dpdk_argv);
+    if (eal_args < 0) rte_exit(EXIT_FAILURE, "Invalid EAL arguments from PORTALS4_DPDK\n");
 
 	bximsg_options_set_default(&msg_opts);
 	bxipkt_options_set_default(&transport_opts.global);

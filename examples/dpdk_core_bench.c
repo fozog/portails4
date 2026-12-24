@@ -50,8 +50,8 @@ sudo nice -20 numactl --physcpubind=20,22,24,26,28,30 build/examples/dpdk_core_b
  * Benchmark Configuration
  * ========================================================================= */
 #define TOTAL_MESSAGES   10000000ULL          // 100 Million total PtlPut ops
-#define QUEUE_DEPTH      10
-#define LOW_WATERMARK    1
+#define QUEUE_DEPTH      1024
+#define LOW_WATERMARK    50
 #define MAX_WORKERS      32
 
 #define POOL_OBJS_PER_LCORE 8192               // Generous headroom per lcore
@@ -373,32 +373,23 @@ static void monitor_workers(const char *role, struct worker_stats *stats, unsign
  * ========================================================================= */
 int main(int argc, char **argv) 
 {
-    int eal_args = rte_eal_init(argc, argv);
-    if (eal_args < 0) rte_exit(EXIT_FAILURE, "Invalid EAL arguments\n");
-    argc -= eal_args;
-    argv += eal_args;
-
-    if (setenv("PORTALS4_DPDK", "true", 1) != 0) {
-		perror("setenv PORTALS4_DPDK");
-		return errno;
-	}
-
-    if (argc < 2) {
+    if (argc < 1) {
         fprintf(stderr,
                 "Usage:\n"
-                "  Target   : %s <EAL args> -- 1\n"
-                "  Initiator: %s <EAL args> -- 0 <msg_size> <target_nid> <pid_0>/<pt_index_0> ...\n",
+                "  Target   : %s  1\n"
+                "  Initiator: %s  0 <msg_size> <target_nid> <pid_0>/<pt_index_0> ...\n",
                 argv[0], argv[0]);
         return 1;
     }
 
     int role = atoi(argv[1]);
+    
+    PTL_CHECK(PtlInit());
+
     unsigned num_workers = rte_lcore_count() - 1; // launch core is not participating
     if (num_workers == 0 || num_workers > MAX_WORKERS)
         rte_exit(EXIT_FAILURE, "Select a main lcore and between 1 and %u worker lcores\n",
                  MAX_WORKERS);
-
-    PTL_CHECK(PtlInit());
 
     struct worker_stats stats[MAX_WORKERS];
     for (unsigned i = 0; i < num_workers; i++) {

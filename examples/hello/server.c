@@ -61,10 +61,6 @@ int main(int argc, char **argv)
 		fprintf(stderr, "rte_eal_init failed: %s\n", rte_strerror(rte_errno));
 		return EXIT_FAILURE;
 	}
-	if (setenv("PORTALS4_DPDK", "true", 1) != 0) {
-		perror("setenv PORTALS4_DPDK");
-		goto eal_cleanup;
-	}
 	argc -= ret;
 	argv += ret;
 

@@ -112,14 +112,6 @@ void swptl_options_set_default(struct swptl_options *opts)
 	char *end;
 	long value;
 	const char *env = getenv("PORTALS4_DEBUG");
-	const char *is_dpdk = getenv("PORTALS4_DPDK");
-
-	if (is_dpdk == NULL || strcmp(is_dpdk, "0") == 0)
-		opts->eq_allocator = SWPTL_EQ_ALLOCATOR_MALLOC;
-	else if (strcmp(is_dpdk, "true") == 0)
-		opts->eq_allocator = SWPTL_EQ_ALLOCATOR_DPDK;
-	else
-		opts->eq_allocator = SWPTL_EQ_ALLOCATOR_INVALID;
 
 	if (env == NULL || *env == '\0') {
 		opts->debug = 0;
@@ -141,11 +133,8 @@ static inline struct swptl_eq *swptl_eq_alloc(struct swptl_ctx *ctx)
 {
 	void *eq;
 
-	if (ctx->opts.eq_allocator == SWPTL_EQ_ALLOCATOR_MALLOC)
-		return xmalloc(sizeof(struct swptl_eq), "swptl_eq");
 	if (rte_mempool_get(ctx->eq_pool, &eq) != 0)
 		return NULL;
-	//printf("swptl_eq_alloc()\n");
 	return eq;
 }
 
@@ -153,23 +142,15 @@ static inline void swptl_eq_free(struct swptl_eq *eq)
 {
 	struct swptl_ctx *ctx = eq->ni->dev->ctx;
 
-	if (ctx->opts.eq_allocator == SWPTL_EQ_ALLOCATOR_MALLOC)
-		xfree(eq);
-	else {
-		rte_mempool_put(ctx->eq_pool, eq);
-		//printf("swptl_eq_free()\n");
-	}
+	rte_mempool_put(ctx->eq_pool, eq);
 }
 
 static inline struct swptl_md *swptl_md_alloc(struct swptl_ctx *ctx)
 {
 	void *md;
 
-	if (ctx->opts.eq_allocator == SWPTL_EQ_ALLOCATOR_MALLOC)
-		return xmalloc(sizeof(struct swptl_md), "swptl_md");
 	if (rte_mempool_get(ctx->md_pool, &md) != 0)
 		return NULL;
-	//printf("swptl_eq_alloc()\n");
 	return md;
 }
 
@@ -177,12 +158,7 @@ static inline void swptl_md_free(struct swptl_md *md)
 {
 	struct swptl_ctx *ctx = md->ni->dev->ctx;
 
-	if (ctx->opts.eq_allocator == SWPTL_EQ_ALLOCATOR_MALLOC)
-		xfree(md);
-	else {
-		rte_mempool_put(ctx->md_pool, md);
-		//printf("swptl_md_free()\n");
-	}
+	rte_mempool_put(ctx->md_pool, md);
 }
 
 /*
@@ -3816,33 +3792,27 @@ int swptl_func_libinit(struct swptl_options *opts, struct bximsg_options *msg_op
 	}
 	timo_initialized = true;
 
-	if (opts->eq_allocator == SWPTL_EQ_ALLOCATOR_DPDK) {
-		char name[RTE_MEMPOOL_NAMESIZE];
+	char name[RTE_MEMPOOL_NAMESIZE];
 
-		snprintf(name, sizeof(name), "swptl_eq_%p", (void *)ctx);
-		ctx->eq_pool = rte_mempool_create(name, SWPTL_EQ_POOL_SIZE,
-						  sizeof(struct swptl_eq), 0, 0,
-						  NULL, NULL, NULL, NULL,
-						  SOCKET_ID_ANY, 0);
-		if (ctx->eq_pool == NULL) {
-			ptl_log("swptl: cannot create EQ mempool: %s\n", rte_strerror(rte_errno));
-			ret = PTL_NO_SPACE;
-			goto free_ctx;
-		}
+	snprintf(name, sizeof(name), "swptl_eq_%p", (void *)ctx);
+	ctx->eq_pool = rte_mempool_create(name, SWPTL_EQ_POOL_SIZE,
+					  sizeof(struct swptl_eq), 0, 0,
+					  NULL, NULL, NULL, NULL,
+					  SOCKET_ID_ANY, 0);
+	if (ctx->eq_pool == NULL) {
+		ptl_log("swptl: cannot create EQ mempool: %s\n", rte_strerror(rte_errno));
+		ret = PTL_NO_SPACE;
+		goto free_ctx;
+	}
 
-		snprintf(name, sizeof(name), "swptl_md_%p", (void *)ctx);
-		ctx->md_pool = rte_mempool_create(name, SWPTL_MD_POOL_SIZE,
-						  sizeof(struct swptl_md), 0, 0,
-						  NULL, NULL, NULL, NULL,
-						  SOCKET_ID_ANY, 0);
-		if (ctx->md_pool == NULL) {
-			ptl_log("swptl: cannot create MD mempool: %s\n", rte_strerror(rte_errno));
-			ret = PTL_NO_SPACE;
-			goto free_ctx;
-		}
-	} else if (opts->eq_allocator != SWPTL_EQ_ALLOCATOR_MALLOC) {
-		ptl_log("swptl: invalid EQ allocator (use malloc or dpdk)\n");
-		ret = PTL_ARG_INVALID;
+	snprintf(name, sizeof(name), "swptl_md_%p", (void *)ctx);
+	ctx->md_pool = rte_mempool_create(name, SWPTL_MD_POOL_SIZE,
+					  sizeof(struct swptl_md), 0, 0,
+					  NULL, NULL, NULL, NULL,
+					  SOCKET_ID_ANY, 0);
+	if (ctx->md_pool == NULL) {
+		ptl_log("swptl: cannot create MD mempool: %s\n", rte_strerror(rte_errno));
+		ret = PTL_NO_SPACE;
 		goto free_ctx;
 	}
 

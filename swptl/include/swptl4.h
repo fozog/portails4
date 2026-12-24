@@ -69,15 +69,8 @@ struct bximsg_options {
 				       */
 };
 
-enum swptl_eq_allocator {
-	SWPTL_EQ_ALLOCATOR_MALLOC,
-	SWPTL_EQ_ALLOCATOR_DPDK,
-	SWPTL_EQ_ALLOCATOR_INVALID,
-};
-
 struct swptl_options {
 	int debug; /* default: 0 */
-	enum swptl_eq_allocator eq_allocator; /* default: malloc */
 };
 
 void bximsg_options_set_default(struct bximsg_options *opts);

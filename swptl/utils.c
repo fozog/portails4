@@ -26,6 +26,8 @@
 #include "utils.h"
 #include "ptl_log.h"
 
+#include <rte_malloc.h>
+
 #ifdef DEBUG
 
 int memory_debug = 0;
@@ -64,13 +66,10 @@ void ptl_panic(const char *fmt, ...)
 
 void *xmalloc(size_t size, const char *tag)
 {
-	void *p;
-
-	p = malloc(size);
+	void *p = rte_malloc(NULL, size, 0);
 	LOGN(10, "xmalloc: allocating %lu bytes for %s\n", size, tag);
 	if (p == NULL)
 		ptl_panic("Failed to allocate %lu bytes\n", size);
-
 	return (p);
 }
 
@@ -78,7 +77,7 @@ void *xcalloc(size_t count, size_t size, const char *tag)
 {
 	void *p;
 
-	p = calloc(count, size);
+	p = rte_calloc(NULL, count, size, 0);
 	LOGN(10, "xcalloc: allocating %lu bytes for %s\n", count * size, tag);
 	if (p == NULL)
 		ptl_panic("Failed to calloc %lu bytes\n", count * size);
@@ -89,7 +88,7 @@ void *xcalloc(size_t count, size_t size, const char *tag)
 void xfree(void *p)
 {
 	LOGN(10, "xfree: freeing at %p\n", p);
-	free(p);
+	rte_free(p);
 }
 
 char *xstrdup(char *s, char *tag)

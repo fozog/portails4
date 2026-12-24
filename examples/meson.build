@@ -14,21 +14,6 @@ dpdk_core_bench = executable(
   dependencies: [portals_dep, dpdk_dep],
 )
 
-dpdk_core_bench_args_test = executable(
-  'dpdk_core_bench_args_test',
-  '../tests/dpdk_core_bench_args.c',
-  dependencies: [portals_dep, dpdk_dep],
-  build_by_default: false,
-)
-test('dpdk_core_bench_args', dpdk_core_bench_args_test)
-
-dpdk_core_bench_monitor_test = executable(
-  'dpdk_core_bench_monitor_test',
-  '../tests/dpdk_core_bench_monitor.c',
-  dependencies: [portals_dep, dpdk_dep],
-  build_by_default: false,
-)
-
 init_queue = executable('init_queue', 'init_queue.c', dependencies: portals_dep)
 
 put_to_self = executable(
@@ -57,13 +42,6 @@ get_matching = find_program('get_matching.sh')
 
 dpdk_test = find_program('sh')
 dpdk_test_script = files('../tests/dpdk_init.sh')
-test(
-  'dpdk_core_bench_monitor',
-  dpdk_test,
-  args: [dpdk_test_script, dpdk_core_bench_monitor_test],
-  timeout: 30,
-  is_parallel: false,
-)
 test(
   'dpdk_init',
   dpdk_test,

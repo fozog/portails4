@@ -29,6 +29,7 @@
 #include "bximsg.h"
 
 struct rte_mempool;
+#include <rte_ticketlock.h>
 
 #define PTL_SR_COUNT 3
 
@@ -207,8 +208,8 @@ struct swptl_dev {
 	size_t rdv_put;
 	ptl_uid_t uid;
 	int nid, pid;
-	pthread_mutex_t lock;
-
+	rte_ticketlock_t lock;
+	
 	struct swptl_ctx *ctx;
 };
 

@@ -77,7 +77,7 @@ void timo_add(struct timo *o, unsigned delta)
 	unsigned long long expire;
 	struct timo_ctx *ctx = o->ctx;
 
-	ptl_mutex_lock(&ctx->queue_mutex, __func__);
+	ctx_queuelock_lock(ctx);
 
 #ifdef TIMO_DEBUG
 	if (o->set)
@@ -96,7 +96,7 @@ void timo_add(struct timo *o, unsigned delta)
 	o->next = *i;
 	*i = o;
 
-	ptl_mutex_unlock(&ctx->queue_mutex, __func__);
+	ctx_queuelock_unlock(ctx);
 }
 
 /*
@@ -107,18 +107,18 @@ void timo_del(struct timo *o)
 	struct timo **i;
 	struct timo_ctx *ctx = o->ctx;
 
-	ptl_mutex_lock(&ctx->queue_mutex, __func__);
+	ctx_queuelock_lock(ctx);
 
 	for (i = &ctx->queue; *i != NULL; i = &(*i)->next) {
 		if (*i == o) {
 			*i = o->next;
 			o->set = 0;
-			ptl_mutex_unlock(&ctx->queue_mutex, __func__);
+			ctx_queuelock_unlock(ctx);
 			return;
 		}
 	}
 
-	ptl_mutex_unlock(&ctx->queue_mutex, __func__);
+	ctx_queuelock_unlock(ctx);
 
 	if (ctx->debug)
 		ptl_log("timo_del: not found\n");
@@ -136,7 +136,7 @@ void timo_update(struct timo_ctx *ctx)
 
 	now = timo_gettime();
 
-	ptl_mutex_lock(&ctx->queue_mutex, __func__);
+	ctx_queuelock_lock(ctx);
 
 	/*
 	 * remove from the queue and run expired timeouts
@@ -147,22 +147,42 @@ void timo_update(struct timo_ctx *ctx)
 		to = ctx->queue;
 		ctx->queue = to->next;
 		to->set = 0;
-		ptl_mutex_unlock(&ctx->queue_mutex, __func__);
+		ctx_queuelock_unlock(ctx);
 		to->cb(to->arg);
-		ptl_mutex_lock(&ctx->queue_mutex, __func__);
+		ctx_queuelock_lock(ctx);
 	}
 
-	ptl_mutex_unlock(&ctx->queue_mutex, __func__);
+	ctx_queuelock_unlock(ctx);
 }
 
 /*
  * initialize timeout queue
  */
-void timo_init(struct timo_ctx *ctx)
+int ctx_queuelock_init(struct timo_ctx *ctx)
+{
+	rte_ticketlock_init(&ctx->queue_mutex);
+	return 0;
+}
+
+void ctx_queuelock_destroy(struct timo_ctx *ctx)
+{
+}
+
+void ctx_queuelock_lock(struct timo_ctx *ctx)
+{
+	rte_ticketlock_lock(&ctx->queue_mutex);
+}
+
+void ctx_queuelock_unlock(struct timo_ctx *ctx)
+{
+	rte_ticketlock_unlock(&ctx->queue_mutex);
+}
+
+int timo_init(struct timo_ctx *ctx)
 {
 	ctx->queue = NULL;
 	ctx->debug = 0;
-	pthread_mutex_init(&ctx->queue_mutex, NULL);
+	return ctx_queuelock_init(ctx);
 }
 
 /*
@@ -174,5 +194,5 @@ void timo_done(struct timo_ctx *ctx)
 		ptl_panic("timo_done: timo_queue not empty!\n");
 
 	ctx->queue = (struct timo *)0xdeadbeef;
-	pthread_mutex_destroy(&ctx->queue_mutex);
+	ctx_queuelock_destroy(ctx);
 }

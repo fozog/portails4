@@ -1538,25 +1538,22 @@ void swptl_md_done(struct swptl_md *md)
 
 int swptl_devlock_init(struct swptl_dev *dev)
 {
-	return pthread_mutex_init(&dev->lock, NULL);
+	rte_ticketlock_init(&dev->lock);
+	return 0;
 }
 
 void swptl_devlock_destroy(struct swptl_dev *dev)
 {
-	int err = pthread_mutex_destroy(&dev->lock);
-
-	if (err)
-		ptl_panic("%s: pthread_mutex_destroy: %s\n", __func__, strerror(err));
 }
 
 void swptl_devlock_lock(struct swptl_dev *dev)
 {
-	ptl_mutex_lock(&dev->lock, __func__);
+	rte_ticketlock_lock(&dev->lock);
 }
 
 void swptl_devlock_unlock(struct swptl_dev *dev)
 {
-	ptl_mutex_unlock(&dev->lock, __func__);
+	rte_ticketlock_unlock(&dev->lock);
 }
 
 int swptl_ctxlock_init(struct swptl_ctx *ctx)
@@ -3797,6 +3794,7 @@ int swptl_func_libinit(struct swptl_options *opts, struct bximsg_options *msg_op
 	int ret;
 	struct sigaction sa;
 	struct swptl_ctx *ctx;
+	bool timo_initialized = false;
 
 	ctx = xmalloc(sizeof(struct swptl_ctx), "ctx");
 	if (!ctx)
@@ -3810,7 +3808,13 @@ int swptl_func_libinit(struct swptl_options *opts, struct bximsg_options *msg_op
 	ctx->md_pool = NULL;
 	ctx->devs = NULL;
 	atomic_store_explicit(&ctx->aborting, false, memory_order_relaxed);
-	timo_init(&ctx->timo);
+	ret = timo_init(&ctx->timo);
+	if (ret != 0) {
+		LOG("%s: pthread_mutex_init: %s\n", __func__, strerror(ret));
+		ret = PTL_FAIL;
+		goto free_ctx;
+	}
+	timo_initialized = true;
 
 	if (opts->eq_allocator == SWPTL_EQ_ALLOCATOR_DPDK) {
 		char name[RTE_MEMPOOL_NAMESIZE];
@@ -3879,6 +3883,8 @@ free_ctx:
 		rte_mempool_free(ctx->md_pool);
 	if (ctx->eq_pool)
 		rte_mempool_free(ctx->eq_pool);
+	if (timo_initialized)
+		timo_done(&ctx->timo);
 	xfree(ctx);
 	ptl_mutex_unlock(&swptl_lib_init_mutex, __func__);
 	return ret;
@@ -3901,6 +3907,7 @@ void swptl_func_libfini(struct swptl_ctx *ctx)
 
 	swptl_ctxlock_destroy(ctx);
 	bximsg_libfini(&ctx->msg_ctx);
+	timo_done(&ctx->timo);
 	if (ctx->md_pool) {
 		rte_mempool_free(ctx->md_pool);
 		ctx->md_pool = NULL;

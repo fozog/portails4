@@ -190,27 +190,27 @@ int main(int argc, char **argv)
 		goto ni_fini;
 	}
 
-		char message[100] = "Let's check this message that should be around 100 characters long for testing purposes";
+	char message[100] = "Let's check this message that should be around 100 characters long for testing purposes";
 	size_t message_len = strlen(message) + 1;
+	/* Bind the reusable send buffer once for the entire message loop. */
+	md = (ptl_md_t){ .start = message,
+			 .length = sizeof(message),
+			 .options = 0,
+			 .eq_handle = eqh,
+			 .ct_handle = PTL_CT_NONE };
+
+	ret = PtlMDBind(nih, &md, &mdh);
+	if (ret != PTL_OK) {
+		fprintf(stderr, "PtlMDBind failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
+		res = 1;
+		goto eq_free;
+	}
+
 	for (n = num_messages; n > 0 && !interrupted; n--) {
 		start = read_ticks();
 		if (n == 1) {
 			message[0] = '\0';
 			message_len = 1;
-		}
-
-		/* describe the memory used to send the message */
-		md = (ptl_md_t){ .start = message,
-				.length = message_len,
-				.options = 0,
-				.eq_handle = eqh,
-				.ct_handle = PTL_CT_NONE };
-
-		ret = PtlMDBind(nih, &md, &mdh);
-		if (ret != PTL_OK) {
-			fprintf(stderr, "PtlMDBind failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
-			res = 1;
-			goto eq_free;
 		}
 
 		if (interrupted)
@@ -264,22 +264,13 @@ int main(int argc, char **argv)
 		record_timing(&stats[2], ack_event - send_event, count);
 		record_timing(&stats[3], ack_event - start, count);
 		count++;
-
-		ret = PtlMDRelease(mdh);
-		if (ret != PTL_OK) {
-			fprintf(stderr, "PtlMDRelease failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
-			res = 1;
-			goto ni_fini;
-		}
 	}
-	goto ni_fini;
 
 md_release:
 	ret = PtlMDRelease(mdh);
 	if (ret != PTL_OK) {
 		fprintf(stderr, "PtlMDRelease failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));
 		res = 1;
-		goto ni_fini;
 	}
 eq_free:
 	ret = PtlEQFree(eqh);

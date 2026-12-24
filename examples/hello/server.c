@@ -127,7 +127,7 @@ int main(int argc, char **argv)
 			 .uid = PTL_UID_ANY,
 			 .options = PTL_LE_OP_PUT };
 
-	/* expose receive buffer to the network */
+	/* Post one persistent receive buffer for all messages. */
 	ret = PtlLEAppend(nih, pti, &le, PTL_PRIORITY_LIST, NULL, &leh);
 	if (ret != PTL_OK) {
 		fprintf(stderr, "PtlLEAppend failed : %s \n", PtlToStr(ret, PTL_STR_ERROR));

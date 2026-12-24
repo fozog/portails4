@@ -31,9 +31,11 @@ In this folder, you can find examples where the Portals functions are used.
   allowed CPU number substituted for `<cpu>`:
     - server: `server --lcores '0@<cpu>' --no-pci -- [number of messages]`
     - client: `client --lcores '0@<cpu>' --no-pci -- <server nid> <number of messages>`
+  The client binds its reusable send buffer once; the server posts its persistent
+  receive buffer once, and both registrations are reused for the message loop.
 
   On x86, the client reports per-completed-message minimum, maximum and average
-  TSC ticks for setup and send, send-event wait, acknowledgement wait, and total
+  TSC ticks for send, send-event wait, acknowledgement wait, and total
   round trip. Ctrl-C prints statistics for completed messages; an interrupted
   in-flight operation is excluded. TSC ticks are not necessarily CPU clock cycles.
 

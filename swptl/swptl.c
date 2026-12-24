@@ -1536,6 +1536,52 @@ void swptl_md_done(struct swptl_md *md)
 	*pnext = md->next;
 }
 
+int swptl_devlock_init(struct swptl_dev *dev)
+{
+	return pthread_mutex_init(&dev->lock, NULL);
+}
+
+void swptl_devlock_destroy(struct swptl_dev *dev)
+{
+	int err = pthread_mutex_destroy(&dev->lock);
+
+	if (err)
+		ptl_panic("%s: pthread_mutex_destroy: %s\n", __func__, strerror(err));
+}
+
+void swptl_devlock_lock(struct swptl_dev *dev)
+{
+	ptl_mutex_lock(&dev->lock, __func__);
+}
+
+void swptl_devlock_unlock(struct swptl_dev *dev)
+{
+	ptl_mutex_unlock(&dev->lock, __func__);
+}
+
+int swptl_ctxlock_init(struct swptl_ctx *ctx)
+{
+	return pthread_mutex_init(&ctx->init_mutex, NULL);
+}
+
+void swptl_ctxlock_destroy(struct swptl_ctx *ctx)
+{
+	int err = pthread_mutex_destroy(&ctx->init_mutex);
+
+	if (err)
+		ptl_panic("%s: pthread_mutex_destroy: %s\n", __func__, strerror(err));
+}
+
+void swptl_ctxlock_lock(struct swptl_ctx *ctx)
+{
+	ptl_mutex_lock(&ctx->init_mutex, __func__);
+}
+
+void swptl_ctxlock_unlock(struct swptl_ctx *ctx)
+{
+	ptl_mutex_unlock(&ctx->init_mutex, __func__);
+}
+
 /*
  * create a new PTE
  */
@@ -1721,13 +1767,14 @@ int swptl_dev_new(struct swptl_ctx *ctx, int nic_iface, int uid, int pid, size_t
 {
 	struct swptl_dev *dev, **pdev;
 	int cnt;
+	int mutex_err;
 
-	ptl_mutex_lock(&ctx->init_mutex, __func__);
+	swptl_ctxlock_lock(ctx);
 
 	if (pid != PTL_PID_ANY) {
 		for (struct swptl_dev *d = ctx->devs; d != NULL; d = d->next) {
 			if (d->nic_iface == nic_iface && d->pid == pid) {
-				ptl_mutex_unlock(&ctx->init_mutex, __func__);
+				swptl_ctxlock_unlock(ctx);
 				return PTL_PID_IN_USE;
 			}
 		}
@@ -1746,8 +1793,9 @@ int swptl_dev_new(struct swptl_ctx *ctx, int nic_iface, int uid, int pid, size_t
 	memset(dev->nis, 0, sizeof(dev->nis));
 	dev->uid = uid;
 
-	if (pthread_mutex_init(&dev->lock, NULL) != 0) {
-		LOG("%s: failed to init mutex\n", __func__);
+	mutex_err = swptl_devlock_init(dev);
+	if (mutex_err != 0) {
+		LOG("%s: pthread_mutex_init: %s\n", __func__, strerror(mutex_err));
 		goto fail_iface_free;
 	}
 
@@ -1767,16 +1815,16 @@ int swptl_dev_new(struct swptl_ctx *ctx, int nic_iface, int uid, int pid, size_t
 	LOGN(2, "%s: nid %d, pid = %d\n", __func__, dev->nid, dev->pid);
 
 	*out = dev;
-	ptl_mutex_unlock(&ctx->init_mutex, __func__);
+	swptl_ctxlock_unlock(ctx);
 
 	return PTL_OK;
 fail_mutex_free:
-	pthread_mutex_destroy(&dev->lock);
+	swptl_devlock_destroy(dev);
 fail_iface_free:
 	bximsg_done(dev->iface);
 fail_free:
 	xfree(dev);
-	ptl_mutex_unlock(&ctx->init_mutex, __func__);
+	swptl_ctxlock_unlock(ctx);
 
 	return PTL_FAIL;
 }
@@ -1790,11 +1838,11 @@ void swptl_dev_del(struct swptl_dev *dev)
 		pdev = &(*pdev)->next;
 	*pdev = dev->next;
 
-	ptl_mutex_lock(&dev->lock, __func__);
+	swptl_devlock_lock(dev);
 	bximsg_done(dev->iface);
-	ptl_mutex_unlock(&dev->lock, __func__);
+	swptl_devlock_unlock(dev);
 
-	pthread_mutex_destroy(&dev->lock);
+	swptl_devlock_destroy(dev);
 
 	LOGN(2, "%s: nid = %d, pid = %d\n", __func__, dev->nid, dev->pid);
 	xfree(dev);
@@ -3481,9 +3529,9 @@ void swptl_dev_progress_many(struct swptl_dev **devices, size_t device_count, in
 	for (int i = 0; i < device_count; i++) {
 		size_t nfd;
 
-		ptl_mutex_lock(&devices[i]->lock, __func__);
+		swptl_devlock_lock(devices[i]);
 		nfd = bximsg_pollfd(devices[i]->iface, &pfds[nfds]);
-		ptl_mutex_unlock(&devices[i]->lock, __func__);
+		swptl_devlock_unlock(devices[i]);
 
 		fd_starts[i] = nfds;
 		nfds += nfd;
@@ -3500,12 +3548,12 @@ void swptl_dev_progress_many(struct swptl_dev **devices, size_t device_count, in
 	}
 
 	for (int i = 0; i < device_count; i++) {
-		ptl_mutex_lock(&devices[i]->lock, __func__);
+		swptl_devlock_lock(devices[i]);
 
 		bximsg_revents(devices[i]->iface, &pfds[fd_starts[i]]);
 		timo_update(&devices[i]->ctx->timo);
 
-		ptl_mutex_unlock(&devices[i]->lock, __func__);
+		swptl_devlock_unlock(devices[i]);
 	}
 }
 
@@ -3520,16 +3568,16 @@ void swptl_dev_progress(struct swptl_dev *dev, int timeout)
 	nfds = bximsg_pollfd(dev->iface, pfds);
 
 	if (nfds > 0) {
-		ptl_mutex_unlock(&dev->lock, __func__);
+		swptl_devlock_unlock(dev);
 		rc = poll(pfds, nfds, timeout);
 		if (rc < 0) {
 			if (errno == EINTR) {
-				ptl_mutex_lock(&dev->lock, __func__);
+				swptl_devlock_lock(dev);
 				return;
 			}
 			ptl_panic("poll: %s\n", strerror(errno));
 		}
-		ptl_mutex_lock(&dev->lock, __func__);
+		swptl_devlock_lock(dev);
 	}
 
 	bximsg_revents(dev->iface, pfds);
@@ -3549,9 +3597,9 @@ void swptl_progress(struct swptl_ctx *ctx, int timeout)
 	i = 0;
 	nfds = 0;
 	for (dev = ctx->devs; dev != NULL; dev = dev->next) {
-		ptl_mutex_lock(&dev->lock, __func__);
+		swptl_devlock_lock(dev);
 		dev_nfds[i] = bximsg_pollfd(dev->iface, &pfds[nfds]);
-		ptl_mutex_unlock(&dev->lock, __func__);
+		swptl_devlock_unlock(dev);
 
 		nfds += dev_nfds[i];
 		i++;
@@ -3569,9 +3617,9 @@ void swptl_progress(struct swptl_ctx *ctx, int timeout)
 	i = 0;
 	nfds = 0;
 	for (dev = ctx->devs; dev != NULL; dev = dev->next) {
-		ptl_mutex_lock(&dev->lock, __func__);
+		swptl_devlock_lock(dev);
 		bximsg_revents(dev->iface, &pfds[nfds]);
-		ptl_mutex_unlock(&dev->lock, __func__);
+		swptl_devlock_unlock(dev);
 
 		nfds += dev_nfds[i];
 		i++;
@@ -3608,7 +3656,7 @@ int swptl_func_ni_init(struct swptl_dev *dev, unsigned int flags,
 	/* we use these bits as index in swptl_dev->nis[] */
 	vc = flags & (PTL_NI_PHYSICAL | PTL_NI_MATCHING);
 
-	ptl_mutex_lock(&dev->lock, __func__);
+	swptl_devlock_lock(dev);
 
 	ni = dev->nis[vc];
 	if (ni != NULL) {
@@ -3634,7 +3682,7 @@ int swptl_func_ni_init(struct swptl_dev *dev, unsigned int flags,
 		}
 		if (!swptl_ni_init(ni, vc, ntrig, nme, nunex, npte)) {
 			xfree(ni);
-			ptl_mutex_unlock(&dev->lock, __func__);
+			swptl_devlock_unlock(dev);
 			return PTL_FAIL;
 		}
 		ni->dev = dev;
@@ -3661,7 +3709,7 @@ int swptl_func_ni_init(struct swptl_dev *dev, unsigned int flags,
 		actual_lim->max_volatile_size = SWPTL_MAXVOLATILE;
 	}
 
-	ptl_mutex_unlock(&dev->lock, __func__);
+	swptl_devlock_unlock(dev);
 
 	*retni = ni;
 	return PTL_OK;
@@ -3677,14 +3725,14 @@ int swptl_func_ni_fini(struct swptl_ni *ni)
 	int i;
 	struct swptl_ctx *ctx = dev->ctx;
 
-	ptl_mutex_lock(&ctx->init_mutex, __func__);
+	swptl_ctxlock_lock(ctx);
 
 	if (--ni->initcnt > 0) {
-		ptl_mutex_unlock(&ctx->init_mutex, __func__);
+		swptl_ctxlock_unlock(ctx);
 		return PTL_OK;
 	}
 
-	ptl_mutex_lock(&dev->lock, __func__);
+	swptl_devlock_lock(dev);
 
 	/* finalize transfers in progress */
 	while (ni->rxops != NULL || ni->txops != NULL) {
@@ -3715,7 +3763,7 @@ int swptl_func_ni_fini(struct swptl_ni *ni)
 
 	dev->nis[ni->vc] = NULL;
 
-	ptl_mutex_unlock(&dev->lock, __func__);
+	swptl_devlock_unlock(dev);
 
 	swptl_ni_done(ni);
 	xfree(ni->pte);
@@ -3723,12 +3771,12 @@ int swptl_func_ni_fini(struct swptl_ni *ni)
 
 	for (i = 0; i < SWPTL_NI_COUNT; i++) {
 		if (dev->nis[i] != NULL) {
-			ptl_mutex_unlock(&ctx->init_mutex, __func__);
+			swptl_ctxlock_unlock(ctx);
 			return PTL_OK;
 		}
 	}
 
-	ptl_mutex_unlock(&ctx->init_mutex, __func__);
+	swptl_ctxlock_unlock(ctx);
 	return PTL_OK;
 }
 
@@ -3801,7 +3849,7 @@ int swptl_func_libinit(struct swptl_options *opts, struct bximsg_options *msg_op
 	if (ret != PTL_OK)
 		goto free_ctx;
 
-	ret = pthread_mutex_init(&ctx->init_mutex, NULL);
+	ret = swptl_ctxlock_init(ctx);
 	if (ret != 0) {
 		bximsg_libfini(&ctx->msg_ctx);
 		ret = PTL_FAIL;
@@ -3851,6 +3899,7 @@ void swptl_func_libfini(struct swptl_ctx *ctx)
 		}
 	}
 
+	swptl_ctxlock_destroy(ctx);
 	bximsg_libfini(&ctx->msg_ctx);
 	if (ctx->md_pool) {
 		rte_mempool_free(ctx->md_pool);
@@ -3913,26 +3962,26 @@ int swptl_func_setmap(struct swptl_ni *ni, ptl_size_t size, const ptl_process_t 
 	p = xmalloc(size * sizeof(ptl_process_t), "map");
 	memcpy(p, map, size * sizeof(ptl_process_t));
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	if (ni->map != NULL) {
 		ptl_log("swptl_ni_setmap: can't change map, xfers in progress\n");
-		ptl_mutex_unlock(&ni->dev->lock, __func__);
+		swptl_devlock_unlock(ni->dev);
 		xfree(p);
 		return PTL_IN_USE;
 	}
 	ni->map = p;
 	ni->mapsize = size;
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 
 	return PTL_OK;
 }
 
 int swptl_func_getmap(struct swptl_ni *ni, ptl_size_t size, ptl_process_t *map, ptl_size_t *retsize)
 {
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	if (ni->map == NULL) {
 		ptl_log("swptl_ni_getmap: no map\n");
-		ptl_mutex_unlock(&ni->dev->lock, __func__);
+		swptl_devlock_unlock(ni->dev);
 		return PTL_FAIL;
 	}
 
@@ -3941,7 +3990,7 @@ int swptl_func_getmap(struct swptl_ni *ni, ptl_size_t size, ptl_process_t *map, 
 		size = ni->mapsize;
 	memcpy(map, ni->map, size * sizeof(ptl_process_t));
 
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 
 	return PTL_OK;
 }
@@ -3953,9 +4002,9 @@ int swptl_func_pte_alloc(struct swptl_ni *ni, unsigned int opt, struct swptl_eq 
 	int n;
 
 	pte = xmalloc(sizeof(struct swptl_pte), "swptl_pte");
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	n = swptl_pte_init(pte, ni, index, opt, eqh);
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	if (n < 0) {
 		xfree(pte);
 		return PTL_NO_SPACE;
@@ -3969,13 +4018,13 @@ int swptl_func_pte_free(struct swptl_ni *ni, ptl_pt_index_t index)
 	struct swptl_pte *pte = ni->pte[index];
 	int rc;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 
 	/* do what bxi nic does */
 	swptl_pte_cleanup(pte);
 
 	rc = swptl_pte_done(pte);
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	if (!rc)
 		return PTL_IN_USE;
 	xfree(pte);
@@ -3986,12 +4035,12 @@ int swptl_func_pte_enable(struct swptl_ni *ni, ptl_pt_index_t index, int enable)
 {
 	struct swptl_pte *pte = ni->pte[index];
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 
 	if (enable && (pte->opt & PTL_PT_FLOWCTRL) && pte->eq && !pte->ev) {
 		if (pool_isempty(&pte->eq->ev_pool)) {
 			LOGN(2, "%s: %d: out of eq space\n", __func__, index);
-			ptl_mutex_unlock(&ni->dev->lock, __func__);
+			swptl_devlock_unlock(ni->dev);
 			return PTL_FAIL;
 		}
 		pte->ev = pool_get(&pte->eq->ev_pool);
@@ -3999,7 +4048,7 @@ int swptl_func_pte_enable(struct swptl_ni *ni, ptl_pt_index_t index, int enable)
 
 	pte->enabled = enable;
 
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	return PTL_OK;
 }
 
@@ -4017,9 +4066,9 @@ int swptl_func_getid(struct swptl_ni *ni, ptl_process_t *id)
 		id->phys.nid = ni->dev->nid;
 		id->phys.pid = ni->dev->pid;
 	} else {
-		ptl_mutex_lock(&ni->dev->lock, __func__);
+		swptl_devlock_lock(ni->dev);
 		rank = swptl_ni_p2l(ni, ni->dev->nid, ni->dev->pid);
-		ptl_mutex_unlock(&ni->dev->lock, __func__);
+		swptl_devlock_unlock(ni->dev);
 		if (rank < 0)
 			return PTL_FAIL;
 		id->rank = rank;
@@ -4049,10 +4098,10 @@ int swptl_func_md_bind(struct swptl_ni *ni, const struct swptl_md_params *mdpar,
 	md = swptl_md_alloc(ni->dev->ctx);
 	if (!md)
 		return PTL_NO_SPACE;
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	swptl_md_init(md, ni, mdpar->start, mdpar->length, mdpar->eq_handle, mdpar->ct_handle,
 		      mdpar->options);
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	*retmd = md;
 	return PTL_OK;
 }
@@ -4061,9 +4110,9 @@ int swptl_func_md_release(struct swptl_md *md)
 {
 	struct swptl_ni *ni = md->ni;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	swptl_md_done(md);
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	swptl_md_free(md);
 	return PTL_OK;
 }
@@ -4092,7 +4141,7 @@ int swptl_func_append(struct swptl_ni *ni, ptl_index_t index, const struct swptl
 		return PTL_ARG_INVALID;
 	}
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 
 	if (SWPTL_ISMATCHING(ni->vc)) {
 		if (SWPTL_ISPHYSICAL(ni->vc)) {
@@ -4100,7 +4149,7 @@ int swptl_func_append(struct swptl_ni *ni, ptl_index_t index, const struct swptl
 			pid = mepar->match_id.phys.pid;
 		} else {
 			if (!swptl_ni_l2p(ni, mepar->match_id.rank, &nid, &pid)) {
-				ptl_mutex_unlock(&ni->dev->lock, __func__);
+				swptl_devlock_unlock(ni->dev);
 				return PTL_FAIL;
 			}
 		}
@@ -4114,7 +4163,7 @@ int swptl_func_append(struct swptl_ni *ni, ptl_index_t index, const struct swptl
 	}
 
 	if (pool_isempty(&ni->me_pool)) {
-		ptl_mutex_unlock(&ni->dev->lock, __func__);
+		swptl_devlock_unlock(ni->dev);
 		return PTL_NO_SPACE;
 	}
 	me = pool_get(&ni->me_pool);
@@ -4127,7 +4176,7 @@ int swptl_func_append(struct swptl_ni *ni, ptl_index_t index, const struct swptl
 	/* if me is linked, it will have an extra ref */
 	swptl_meunref(ni, me, 0);
 
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	return PTL_OK;
 }
 
@@ -4136,9 +4185,9 @@ int swptl_func_unlink(struct swptl_me *me)
 	struct swptl_ni *ni = me->pte->ni;
 	int rc;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	rc = swptl_me_rm(me);
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	return rc;
 }
 
@@ -4149,7 +4198,7 @@ int swptl_func_search(struct swptl_ni *ni, ptl_pt_index_t index,
 	ptl_match_bits_t bits;
 	ptl_match_bits_t mask;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 
 	if (SWPTL_ISMATCHING(ni->vc)) {
 		if (SWPTL_ISPHYSICAL(ni->vc)) {
@@ -4157,7 +4206,7 @@ int swptl_func_search(struct swptl_ni *ni, ptl_pt_index_t index,
 			pid = mepar->match_id.phys.pid;
 		} else {
 			if (!swptl_ni_l2p(ni, mepar->match_id.rank, &nid, &pid)) {
-				ptl_mutex_unlock(&ni->dev->lock, __func__);
+				swptl_devlock_unlock(ni->dev);
 				return PTL_FAIL;
 			}
 		}
@@ -4172,7 +4221,7 @@ int swptl_func_search(struct swptl_ni *ni, ptl_pt_index_t index,
 
 	swptl_pte_search(ni->pte[index], sop, mepar->ct_handle, mepar->uid, mepar->options, nid,
 			 pid, bits, mask, uptr);
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	return PTL_OK;
 }
 
@@ -4184,9 +4233,9 @@ int swptl_func_eq_alloc(struct swptl_ni *ni, ptl_size_t count, struct swptl_eq *
 	eq = swptl_eq_alloc(ni->dev->ctx);
 	if (!eq)
 		return PTL_NO_SPACE;
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	swptl_eq_init(eq, ni, count);
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	*reteq = eq;
 	return PTL_OK;
 }
@@ -4195,9 +4244,9 @@ int swptl_func_eq_free(struct swptl_eq *eq)
 {
 	struct swptl_ni *ni = eq->ni;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	swptl_eq_done(eq);
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	return PTL_OK;
 }
 
@@ -4220,11 +4269,11 @@ int swptl_func_eq_get(struct swptl_eq *eq, ptl_event_t *rev)
 	struct swptl_ni *ni = eq->ni;
 	int rc;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	rc = swptl_eq_getev(eq, rev);
 	if (rc == PTL_EQ_EMPTY)
 		swptl_dev_progress(eq->ni->dev, 0);
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	return rc;
 }
 
@@ -4278,12 +4327,12 @@ int swptl_func_eq_poll(struct swptl_ctx *ctx, const struct swptl_eq **eqhlist, u
 		for (i = 0; i < size; i++) {
 			eq = (void *)eqhlist[i];
 			ni = eq->ni;
-			ptl_mutex_lock(&ni->dev->lock, __func__);
+			swptl_devlock_lock(ni->dev);
 			if (atomic_load_explicit(&ctx->aborting, memory_order_relaxed))
 				rc = PTL_ABORTED;
 			else
 				rc = swptl_eq_getev(eq, rev);
-			ptl_mutex_unlock(&ni->dev->lock, __func__);
+			swptl_devlock_unlock(ni->dev);
 			if (rc != PTL_EQ_EMPTY) {
 				if (rwhich)
 					*rwhich = i;
@@ -4325,9 +4374,9 @@ int swptl_func_ct_alloc(struct swptl_ni *ni, struct swptl_ct **retct)
 	struct swptl_ct *ct;
 
 	ct = xmalloc(sizeof(struct swptl_ct), "swptl_ct");
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	swptl_ct_init(ct, ni);
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	*retct = ct;
 	return PTL_OK;
 }
@@ -4336,9 +4385,9 @@ int swptl_func_ct_free(struct swptl_ct *ct)
 {
 	struct swptl_ni *ni = ct->ni;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	swptl_ct_done(ct);
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	xfree(ct);
 	return PTL_OK;
 }
@@ -4347,9 +4396,9 @@ int swptl_func_ct_cancel(struct swptl_ct *ct)
 {
 	struct swptl_ni *ni = ct->ni;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	swptl_trigdel(ct);
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	return PTL_OK;
 }
 
@@ -4357,10 +4406,10 @@ int swptl_func_ct_get(struct swptl_ct *ct, ptl_ct_event_t *rev)
 {
 	struct swptl_ni *ni = ct->ni;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	swptl_dev_progress(ct->ni->dev, 0);
 	swptl_ct_get(ct, rev);
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	return PTL_OK;
 }
 
@@ -4387,15 +4436,15 @@ int swptl_func_ct_poll(struct swptl_ctx *ctx, const struct swptl_ct **cthlist,
 		for (i = 0; i < size; i++) {
 			ct = (void *)cthlist[i];
 			ni = ct->ni;
-			ptl_mutex_lock(&ni->dev->lock, __func__);
+			swptl_devlock_lock(ni->dev);
 			if (atomic_load_explicit(&ctx->aborting, memory_order_relaxed)) {
-				ptl_mutex_unlock(&ni->dev->lock, __func__);
+				swptl_devlock_unlock(ni->dev);
 				if (timeout != PTL_TIME_FOREVER && timeout > 0)
 					timo_del(&timo);
 				return PTL_ABORTED;
 			}
 			swptl_ct_get(ct, &val);
-			ptl_mutex_unlock(&ni->dev->lock, __func__);
+			swptl_devlock_unlock(ni->dev);
 			if (val.success >= test[i] || val.failure > 0) {
 				if (rwhich)
 					*rwhich = i;
@@ -4439,9 +4488,9 @@ int swptl_func_ct_op(struct swptl_ct *ct, ptl_ct_event_t delta, int inc)
 {
 	struct swptl_ni *ni = ct->ni;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	swptl_ct_cmd(inc ? SWPTL_CTINC : SWPTL_CTSET, ct, delta.success, delta.failure);
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	return PTL_OK;
 }
 
@@ -4452,12 +4501,12 @@ int swptl_func_put(struct swptl_md *put_md, ptl_size_t loffs, ptl_size_t len, pt
 	struct swptl_ni *ni = put_md->ni;
 	int rc;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 
 	if ((put_md->opt & PTL_MD_UNRELIABLE) && ack != PTL_NO_ACK_REQ) {
 		LOG("%s: Only the put operation with no acknowledgment is supported in unreliable communications\n",
 		    __func__);
-		ptl_mutex_unlock(&ni->dev->lock, __func__);
+		swptl_devlock_unlock(ni->dev);
 		return PTL_ARG_INVALID;
 	}
 
@@ -4478,7 +4527,7 @@ int swptl_func_put(struct swptl_md *put_md, ptl_size_t loffs, ptl_size_t len, pt
 		       ack, /* ack type */
 		       NULL, /* trig_ct */
 		       0); /* trig_thres */
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	if (!rc)
 		return PTL_FAIL;
 
@@ -4491,7 +4540,7 @@ int swptl_func_get(struct swptl_md *mdh, ptl_size_t loffs, ptl_size_t len, ptl_p
 	struct swptl_ni *ni = mdh->ni;
 	int rc;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	rc = swptl_cmd(SWPTL_GET, ni, mdh, /* get_md */
 		       loffs, /* get_mdoffs */
 		       NULL, /* put_md */
@@ -4509,7 +4558,7 @@ int swptl_func_get(struct swptl_md *mdh, ptl_size_t loffs, ptl_size_t len, ptl_p
 		       0, /* ack type */
 		       NULL, /* trig_ct */
 		       0); /* trig_thres */
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	if (!rc)
 		return PTL_FAIL;
 
@@ -4524,7 +4573,7 @@ int swptl_func_atomic(struct swptl_md *mdh, ptl_size_t loffs, ptl_size_t len, pt
 	struct swptl_ni *ni = mdh->ni;
 	int rc;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	rc = swptl_cmd(SWPTL_ATOMIC, ni, NULL, /* get_md */
 		       0, /* get_mdoffs */
 		       mdh, /* put_md */
@@ -4542,7 +4591,7 @@ int swptl_func_atomic(struct swptl_md *mdh, ptl_size_t loffs, ptl_size_t len, pt
 		       ack, /* ack type */
 		       NULL, /* trig_ct */
 		       0); /* trig_thres */
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	if (!rc)
 		return PTL_FAIL;
 	return PTL_OK;
@@ -4556,7 +4605,7 @@ int swptl_func_fetch(struct swptl_md *get_mdh, ptl_size_t get_loffs, struct swpt
 	struct swptl_ni *ni = put_mdh->ni;
 	int rc;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	rc = swptl_cmd(SWPTL_FETCH, ni, get_mdh, /* get_md */
 		       get_loffs, /* get_mdoffs */
 		       put_mdh, /* put_md */
@@ -4574,7 +4623,7 @@ int swptl_func_fetch(struct swptl_md *get_mdh, ptl_size_t get_loffs, struct swpt
 		       0, /* ack type */
 		       NULL, /* trig_ct */
 		       0); /* trig_thres */
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	if (!rc)
 		return PTL_FAIL;
 
@@ -4589,7 +4638,7 @@ int swptl_func_swap(struct swptl_md *get_mdh, ptl_size_t get_loffs, struct swptl
 	struct swptl_ni *ni = put_mdh->ni;
 	int rc;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	rc = swptl_cmd(SWPTL_SWAP, ni, get_mdh, /* get_md */
 		       get_loffs, /* get_mdoffs */
 		       put_mdh, /* put_md */
@@ -4607,7 +4656,7 @@ int swptl_func_swap(struct swptl_md *get_mdh, ptl_size_t get_loffs, struct swptl
 		       0, /* ack type */
 		       NULL, /* trig_ct */
 		       0); /* trig_thres */
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	if (!rc)
 		return PTL_FAIL;
 	return PTL_OK;
@@ -4631,12 +4680,12 @@ int swptl_func_trigput(struct swptl_md *put_md, ptl_size_t loffs, ptl_size_t len
 	struct swptl_ni *ni = put_md->ni;
 	int rc;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 
 	if ((put_md->opt & PTL_MD_UNRELIABLE) && ack != PTL_NO_ACK_REQ) {
 		LOG("%s: Only the put operation with no acknowledgment is supported in unreliable communications\n",
 		    __func__);
-		ptl_mutex_unlock(&ni->dev->lock, __func__);
+		swptl_devlock_unlock(ni->dev);
 		return PTL_ARG_INVALID;
 	}
 
@@ -4657,7 +4706,7 @@ int swptl_func_trigput(struct swptl_md *put_md, ptl_size_t loffs, ptl_size_t len
 		       ack, /* ack type */
 		       ct, /* trig_ct */
 		       thres); /* trig_thres */
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	if (!rc)
 		return PTL_FAIL;
 
@@ -4671,7 +4720,7 @@ int swptl_func_trigget(struct swptl_md *mdh, ptl_size_t loffs, ptl_size_t len, p
 	struct swptl_ni *ni = mdh->ni;
 	int rc;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	rc = swptl_cmd(SWPTL_GET, ni, mdh, /* get_md */
 		       loffs, /* get_mdoffs */
 		       NULL, /* put_md */
@@ -4689,7 +4738,7 @@ int swptl_func_trigget(struct swptl_md *mdh, ptl_size_t loffs, ptl_size_t len, p
 		       0, /* ack type */
 		       ct, /* trig_ct */
 		       thres); /* trig_thres */
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	if (!rc)
 		return PTL_FAIL;
 
@@ -4704,7 +4753,7 @@ int swptl_func_trigatomic(struct swptl_md *mdh, ptl_size_t loffs, ptl_size_t len
 	struct swptl_ni *ni = mdh->ni;
 	int rc;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	rc = swptl_cmd(SWPTL_ATOMIC, ni, NULL, /* get_md */
 		       0, /* get_mdoffs */
 		       mdh, /* put_md */
@@ -4722,7 +4771,7 @@ int swptl_func_trigatomic(struct swptl_md *mdh, ptl_size_t loffs, ptl_size_t len
 		       ack, /* ack type */
 		       cth, /* trig_ct */
 		       thres); /* trig_thres */
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	if (!rc)
 		return PTL_FAIL;
 
@@ -4738,7 +4787,7 @@ int swptl_func_trigfetch(struct swptl_md *get_mdh, ptl_size_t get_loffs, struct 
 	struct swptl_ni *ni = put_mdh->ni;
 	int rc;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	rc = swptl_cmd(SWPTL_FETCH, ni, get_mdh, /* get_md */
 		       get_loffs, /* get_mdoffs */
 		       put_mdh, /* put_md */
@@ -4756,7 +4805,7 @@ int swptl_func_trigfetch(struct swptl_md *get_mdh, ptl_size_t get_loffs, struct 
 		       0, /* ack type */
 		       cth, /* trig_ct */
 		       thres); /* trig_thres */
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	if (!rc)
 		return PTL_FAIL;
 
@@ -4772,7 +4821,7 @@ int swptl_func_trigswap(struct swptl_md *get_mdh, ptl_size_t get_loffs, struct s
 	struct swptl_ni *ni = put_mdh->ni;
 	int rc;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	rc = swptl_cmd(SWPTL_SWAP, ni, get_mdh, /* get_md */
 		       get_loffs, /* get_mdoffs */
 		       put_mdh, /* put_md */
@@ -4790,7 +4839,7 @@ int swptl_func_trigswap(struct swptl_md *get_mdh, ptl_size_t get_loffs, struct s
 		       0, /* ack type */
 		       cth, /* trig_ct */
 		       thres); /* trig_thres */
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	if (!rc)
 		return PTL_FAIL;
 
@@ -4803,9 +4852,9 @@ int swptl_func_trigctop(struct swptl_ct *ct, ptl_ct_event_t delta, struct swptl_
 	struct swptl_ni *ni = ct->ni;
 	struct swptl_trig *trig;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	trig = swptl_trigadd(trig_cth, thres);
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	if (trig == NULL) {
 		ptl_log("couldn't get trig op\n");
 		return PTL_NO_SPACE;
@@ -4822,9 +4871,9 @@ int swptl_func_nfds(struct swptl_ni *ni)
 {
 	int n;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	n = bximsg_nfds(ni->dev->iface);
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	return n;
 }
 
@@ -4832,9 +4881,9 @@ int swptl_func_pollfd(struct swptl_ni *ni, struct pollfd *pfds, int events)
 {
 	int n;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	n = bximsg_pollfd(ni->dev->iface, pfds);
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	return n;
 }
 
@@ -4842,19 +4891,19 @@ int swptl_func_revents(struct swptl_ni *ni, struct pollfd *pfds)
 {
 	int n;
 
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	n = bximsg_revents(ni->dev->iface, pfds);
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 	return n;
 }
 
 void swptl_func_waitcompl(struct swptl_ni *ni, unsigned int txcnt, unsigned int rxcnt)
 {
 	/* finalize transfers in progress */
-	ptl_mutex_lock(&ni->dev->lock, __func__);
+	swptl_devlock_lock(ni->dev);
 	while (txcnt > ni->txcnt || rxcnt > ni->rxcnt)
 		swptl_dev_progress(ni->dev, 1);
-	ptl_mutex_unlock(&ni->dev->lock, __func__);
+	swptl_devlock_unlock(ni->dev);
 }
 
 struct swptl_dev *swptl_dev_get(struct swptl_ni *ni)

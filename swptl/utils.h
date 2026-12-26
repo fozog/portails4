@@ -35,6 +35,7 @@ __attribute__((format(printf, 1, 2)));
 
 void *xmalloc(size_t, const char *);
 void *xcalloc(size_t, size_t, const char *);
+void *xreallocarray(void *, size_t, size_t, const char *);
 char *xstrdup(char *, char *);
 void xfree(void *);
 

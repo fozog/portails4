@@ -50,7 +50,7 @@ dpdk_memory = executable(
 test(
   'dpdk_memory',
   dpdk_test,
-  args: [dpdk_test_script, dpdk_memory],
+  args: [dpdk_test_script, dpdk_memory, '-m', '512'],
   env: ['PORTALS4_NET=127.0.0.0/24'],
 )
 test(

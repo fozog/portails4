@@ -18,8 +18,11 @@ All the documentation about Portals functions can be found [on Sandia's website]
 ## How to build
 EQ and MD allocation is centralized behind object-specific accessors, backed
 by DPDK mempools of 1024 objects each per library context, shared by its
-interfaces. Exhaustion returns `PTL_NO_SPACE`; releasing objects returns them
-to the pool. Generic `xmalloc`/`xcalloc`/`xfree` use DPDK allocation.
+interfaces. Exhaustion returns `PTL_NO_SPACE` and clears the output handle;
+releasing objects returns them to the pool. Generic
+`xmalloc`/`xcalloc`/`xreallocarray`/`xfree` use DPDK allocation, including
+polling device arrays and their growth. Array allocation helpers check size
+multiplication for overflow and abort with a diagnostic on failure.
 Device, library-context, and timer-queue mutex operations use accessors defined
 in their owning source files. Device and timer-queue locks use dynamically
 initialized DPDK ticket locks; their destroy accessors are no-ops because

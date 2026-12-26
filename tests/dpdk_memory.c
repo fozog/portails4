@@ -12,6 +12,47 @@
 	} \
 } while (0)
 
+static int test_device_polling(void)
+{
+	enum { DEVICE_COUNT = 9 };
+	ptl_handle_ni_t nis[DEVICE_COUNT];
+	ptl_handle_eq_t eqs[DEVICE_COUNT];
+	ptl_handle_ct_t cts[DEVICE_COUNT];
+	ptl_size_t thresholds[DEVICE_COUNT];
+	ptl_event_t event;
+	ptl_ct_event_t ct_event;
+	unsigned int which;
+	ptl_ni_limits_t limits = {
+		.max_entries = 1,
+		.max_unexpected_headers = 1,
+		.max_pt_index = 1,
+		.max_triggered_ops = 1,
+	};
+
+	for (unsigned int i = 0; i < DEVICE_COUNT; i++) {
+		CHECK(PtlNIInit(i, PTL_NI_PHYSICAL | PTL_NI_NO_MATCHING,
+				PTL_PID_ANY, &limits, NULL, &nis[i]), PTL_OK);
+		CHECK(PtlEQAlloc(nis[i], 1, &eqs[i]), PTL_OK);
+		CHECK(PtlCTAlloc(nis[i], &cts[i]), PTL_OK);
+		thresholds[i] = 1;
+	}
+	CHECK(PtlEQPoll(eqs, DEVICE_COUNT, 0, &event, &which), PTL_EQ_EMPTY);
+	CHECK(PtlCTPoll(cts, thresholds, DEVICE_COUNT, 0, &ct_event, &which),
+	      PTL_CT_NONE_REACHED);
+	CHECK(PtlCTInc(cts[DEVICE_COUNT - 1], (ptl_ct_event_t){ .success = 1 }), PTL_OK);
+	CHECK(PtlCTPoll(cts, thresholds, DEVICE_COUNT, 0, &ct_event, &which), PTL_OK);
+	if (which != DEVICE_COUNT - 1 || ct_event.success != 1) {
+		fprintf(stderr, "Polling lost the last device's counting event\n");
+		return EXIT_FAILURE;
+	}
+	for (unsigned int i = 0; i < DEVICE_COUNT; i++) {
+		CHECK(PtlEQFree(eqs[i]), PTL_OK);
+		CHECK(PtlCTFree(cts[i]), PTL_OK);
+		CHECK(PtlNIFini(nis[i]), PTL_OK);
+	}
+	return EXIT_SUCCESS;
+}
+
 int main(void)
 {
 	ptl_handle_ni_t ni;
@@ -32,8 +73,14 @@ int main(void)
 		CHECK(PtlEQAlloc(ni, 1, &eqs[i]), PTL_OK);
 		CHECK(PtlMDBind(ni, &md, &mds[i]), PTL_OK);
 	}
+	extra_eq = eqs[0];
+	extra_md = mds[0];
 	CHECK(PtlEQAlloc(ni, 1, &extra_eq), PTL_NO_SPACE);
 	CHECK(PtlMDBind(ni, &md, &extra_md), PTL_NO_SPACE);
+	if (extra_eq.handle != NULL || extra_md.handle != NULL) {
+		fprintf(stderr, "Failed EQ/MD allocations did not clear output handles\n");
+		return EXIT_FAILURE;
+	}
 
 	CHECK(PtlEQFree(eqs[0]), PTL_OK);
 	CHECK(PtlMDRelease(mds[0]), PTL_OK);
@@ -44,6 +91,7 @@ int main(void)
 		CHECK(PtlMDRelease(mds[i]), PTL_OK);
 	}
 	CHECK(PtlNIFini(ni), PTL_OK);
+	CHECK(test_device_polling(), EXIT_SUCCESS);
 	PtlFini();
 	CHECK(rte_eal_cleanup(), 0);
 	return EXIT_SUCCESS;

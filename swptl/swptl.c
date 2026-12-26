@@ -4056,6 +4056,7 @@ int swptl_func_md_bind(struct swptl_ni *ni, const struct swptl_md_params *mdpar,
 {
 	struct swptl_md *md;
 
+	*retmd = NULL;
 	md = swptl_md_alloc(ni->dev->ctx);
 	if (md == NULL)
 		return PTL_NO_SPACE;
@@ -4190,6 +4191,7 @@ int swptl_func_eq_alloc(struct swptl_ni *ni, ptl_size_t count, struct swptl_eq *
 {
 	struct swptl_eq *eq;
 
+	*reteq = NULL;
 	eq = swptl_eq_alloc(ni->dev->ctx);
 	if (eq == NULL)
 		return PTL_NO_SPACE;
@@ -4260,7 +4262,7 @@ static void swptl_add_dev(struct swptl_dev ***devs, size_t *dev_count, size_t *d
 
 	if (*dev_count + 1 >= *dev_cap) {
 		*dev_cap *= 2;
-		*devs = reallocarray(*devs, *dev_cap, sizeof(void *));
+		*devs = xreallocarray(*devs, *dev_cap, sizeof(**devs), "poll devices");
 	}
 
 	(*devs)[(*dev_count)++] = d;
@@ -4277,7 +4279,7 @@ int swptl_func_eq_poll(struct swptl_ctx *ctx, const struct swptl_eq **eqhlist, u
 	int rc;
 	size_t device_cap = 0;
 	size_t device_count = 0;
-	struct swptl_dev **devices;
+	struct swptl_dev **devices = NULL;
 
 	if (timeout != PTL_TIME_FOREVER && timeout > 0) {
 		timo_set(&ctx->timo, &timo, swptl_setflag_cb, &expired);
@@ -4305,7 +4307,7 @@ int swptl_func_eq_poll(struct swptl_ctx *ctx, const struct swptl_eq **eqhlist, u
 		if (size > 0) {
 			if (device_count == 0) {
 				device_cap = 8;
-				devices = calloc(device_cap, sizeof(void *));
+				devices = xcalloc(device_cap, sizeof(*devices), "poll devices");
 
 				for (i = 0; i < size; i++)
 					swptl_add_dev(&devices, &device_count, &device_cap,
@@ -4323,8 +4325,7 @@ int swptl_func_eq_poll(struct swptl_ctx *ctx, const struct swptl_eq **eqhlist, u
 	rc = PTL_EQ_EMPTY;
 
 out:
-	if (device_cap != 0)
-		free(devices);
+	xfree(devices);
 
 	return rc;
 }
@@ -4385,7 +4386,7 @@ int swptl_func_ct_poll(struct swptl_ctx *ctx, const struct swptl_ct **cthlist,
 	struct swptl_ni *ni;
 	size_t device_cap = 0;
 	size_t device_count = 0;
-	struct swptl_dev **devices;
+	struct swptl_dev **devices = NULL;
 	int rc;
 
 	if (timeout != PTL_TIME_FOREVER && timeout > 0) {
@@ -4401,7 +4402,8 @@ int swptl_func_ct_poll(struct swptl_ctx *ctx, const struct swptl_ct **cthlist,
 				swptl_devlock_unlock(ni->dev);
 				if (timeout != PTL_TIME_FOREVER && timeout > 0)
 					timo_del(&timo);
-				return PTL_ABORTED;
+				rc = PTL_ABORTED;
+				goto out;
 			}
 			swptl_ct_get(ct, &val);
 			swptl_devlock_unlock(ni->dev);
@@ -4420,7 +4422,7 @@ int swptl_func_ct_poll(struct swptl_ctx *ctx, const struct swptl_ct **cthlist,
 		if (size > 0) {
 			if (device_count == 0) {
 				device_cap = 8;
-				devices = calloc(device_cap, sizeof(void *));
+				devices = xcalloc(device_cap, sizeof(*devices), "poll devices");
 
 				for (i = 0; i < size; i++)
 					swptl_add_dev(&devices, &device_count, &device_cap,
@@ -4438,8 +4440,7 @@ int swptl_func_ct_poll(struct swptl_ctx *ctx, const struct swptl_ct **cthlist,
 	rc = PTL_CT_NONE_REACHED;
 
 out:
-	if (device_cap != 0)
-		free(devices);
+	xfree(devices);
 
 	return rc;
 }

@@ -57,12 +57,23 @@ void *xcalloc(size_t count, size_t size, const char *tag)
 {
 	void *p;
 
-	(void)tag;
 	if (count != 0 && size > SIZE_MAX / count)
 		ptl_panic("Allocation size overflow for %s\n", tag);
 	p = rte_calloc(NULL, count, size, 0);
 	if (p == NULL)
 		ptl_panic("Failed to calloc %lu bytes\n", count * size);
+	return p;
+}
+
+void *xreallocarray(void *ptr, size_t count, size_t size, const char *tag)
+{
+	void *p;
+
+	if (count != 0 && size > SIZE_MAX / count)
+		ptl_panic("Allocation size overflow for %s\n", tag);
+	p = rte_realloc(ptr, count * size, 0);
+	if (p == NULL)
+		ptl_panic("Failed to reallocate %lu bytes for %s\n", count * size, tag);
 	return p;
 }
 

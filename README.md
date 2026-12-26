@@ -45,6 +45,22 @@ $ cd build
 $ ninja
 ```
 ## How to test
+A DPDK PUT benchmark is built as `build/examples/dpdk_core_bench`. Set
+`PORTALS4_DPDK` to select one main lcore and one or more worker lcores, and
+`PORTALS4_NET` to select the network on each host. Start the target with:
+```
+./build/examples/dpdk_core_bench 1
+```
+Once ready, it prints its node ID and one `pid/pt_index` endpoint per worker.
+Start an initiator with the same number of workers:
+```
+./build/examples/dpdk_core_bench 0 500 <target_nid> <pid_0>/<pt_index_0> ...
+```
+The benchmark sends 1 million PUTs in total using a shared payload mempool
+and one pre-bound MD per worker. Payload sizes are 1 to 2048 bytes. Each worker
+uses a 1024-PUT queue; the transport permits 1024 unacknowledged packets per
+connection. PUTs requiring multiple packets may consume multiple window slots.
+
 A [examples](./examples) folder is present on the root of the project.
 
 Some examples using Portals functions can be found. To execute them:

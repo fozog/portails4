@@ -8,6 +8,12 @@ dpdk_init = executable(
   dependencies: [portals_dep, dpdk_dep],
 )
 
+dpdk_core_bench = executable(
+  'dpdk_core_bench',
+  'dpdk_core_bench.c',
+  dependencies: [portals_dep, dpdk_dep],
+)
+
 init_queue = executable('init_queue', 'init_queue.c', dependencies: portals_dep)
 
 put_to_self = executable(

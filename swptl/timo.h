@@ -17,10 +17,10 @@
 #ifndef MIDISH_TIMO_H
 #define MIDISH_TIMO_H
 
-#include <pthread.h>
+#include <rte_ticketlock.h>
 
 struct timo_ctx {
-	pthread_mutex_t queue_mutex;
+	rte_ticketlock_t queue_mutex;
 	struct timo *queue;
 	unsigned int debug;
 };

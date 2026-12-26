@@ -160,25 +160,22 @@ void timo_update(struct timo_ctx *ctx)
  */
 int ctx_queuelock_init(struct timo_ctx *ctx)
 {
-	return pthread_mutex_init(&ctx->queue_mutex, NULL);
+	rte_ticketlock_init(&ctx->queue_mutex);
+	return 0;
 }
 
 void ctx_queuelock_destroy(struct timo_ctx *ctx)
 {
-	int err = pthread_mutex_destroy(&ctx->queue_mutex);
-
-	if (err)
-		ptl_panic("%s: pthread_mutex_destroy: %s\n", __func__, strerror(err));
 }
 
 void ctx_queuelock_lock(struct timo_ctx *ctx)
 {
-	ptl_mutex_lock(&ctx->queue_mutex, __func__);
+	rte_ticketlock_lock(&ctx->queue_mutex);
 }
 
 void ctx_queuelock_unlock(struct timo_ctx *ctx)
 {
-	ptl_mutex_unlock(&ctx->queue_mutex, __func__);
+	rte_ticketlock_unlock(&ctx->queue_mutex);
 }
 
 int timo_init(struct timo_ctx *ctx)

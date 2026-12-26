@@ -21,8 +21,10 @@ by DPDK mempools of 1024 objects each per library context, shared by its
 interfaces. Exhaustion returns `PTL_NO_SPACE`; releasing objects returns them
 to the pool. Generic `xmalloc`/`xcalloc`/`xfree` use DPDK allocation.
 Device, library-context, and timer-queue mutex operations use accessors defined
-in their owning source files. They retain pthread mutexes and dynamic
-initialization. Locks still use pthread mutexes, not DPDK ticket locks.
+in their owning source files. Device and timer-queue locks use dynamically
+initialized DPDK ticket locks; their destroy accessors are no-ops because
+ticket locks require no cleanup. The library-context lock remains a pthread
+mutex.
 
 `PtlInit` initializes DPDK EAL using whitespace-separated arguments from
 `PORTALS4_DPDK` (shell quoting is not interpreted). Without this variable, EAL

@@ -28,6 +28,8 @@
 #include "timo.h"
 #include "bximsg.h"
 
+struct rte_mempool;
+
 #define PTL_SR_COUNT 3
 
 #define SWPTL_PUT 0
@@ -90,6 +92,8 @@ struct swptl_dev;
 /* Library Handle */
 struct swptl_ctx {
 	struct swptl_options opts;
+	struct rte_mempool *eq_pool;
+	struct rte_mempool *md_pool;
 	pthread_mutex_t init_mutex;
 	atomic_bool aborting;
 	bool dump_pending;

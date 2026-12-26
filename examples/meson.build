@@ -36,6 +36,17 @@ get_matching = find_program('get_matching.sh')
 
 dpdk_test = find_program('sh')
 dpdk_test_script = files('../tests/dpdk_init.sh')
+dpdk_memory = executable(
+  'dpdk_memory_test',
+  '../tests/dpdk_memory.c',
+  dependencies: [portals_dep, dpdk_dep],
+)
+test(
+  'dpdk_memory',
+  dpdk_test,
+  args: [dpdk_test_script, dpdk_memory],
+  env: ['PORTALS4_NET=127.0.0.0/24'],
+)
 test(
   'dpdk_init',
   dpdk_test,

@@ -33,6 +33,9 @@
 #include <stdbool.h>
 #include <stdatomic.h>
 
+#include <rte_errno.h>
+#include <rte_mempool.h>
+
 #include "swptl.h"
 #include "bximsg.h"
 #include "timo.h"
@@ -57,6 +60,8 @@
 
 #define SWPTL_MAX_FDS 1024
 #define SWPTL_DEV_NMAX 1024
+#define SWPTL_EQ_POOL_SIZE 1024
+#define SWPTL_MD_POOL_SIZE 1024
 
 int swptl_ct_cmd(int, struct swptl_ct *, ptl_size_t, ptl_size_t);
 void swptl_snd_qstart(struct swptl_ni *, struct swptl_sodata *, struct swptl_query *);
@@ -93,24 +98,30 @@ static const char *swptl_cmdname[] = { "PUT", "GET", "ATOMIC", "FETCH", "SWAP", 
 
 static inline struct swptl_eq *swptl_eq_alloc(struct swptl_ctx *ctx)
 {
-	(void)ctx;
-	return xmalloc(sizeof(struct swptl_eq), "swptl_eq");
+	void *eq;
+
+	if (rte_mempool_get(ctx->eq_pool, &eq) != 0)
+		return NULL;
+	return eq;
 }
 
 static inline void swptl_eq_free(struct swptl_eq *eq)
 {
-	xfree(eq);
+	rte_mempool_put(eq->ni->dev->ctx->eq_pool, eq);
 }
 
 static inline struct swptl_md *swptl_md_alloc(struct swptl_ctx *ctx)
 {
-	(void)ctx;
-	return xmalloc(sizeof(struct swptl_md), "swptl_md");
+	void *md;
+
+	if (rte_mempool_get(ctx->md_pool, &md) != 0)
+		return NULL;
+	return md;
 }
 
 static inline void swptl_md_free(struct swptl_md *md)
 {
-	xfree(md);
+	rte_mempool_put(md->ni->dev->ctx->md_pool, md);
 }
 
 static const char *swptl_ackname[] = { "none", "ct", "oc", "full" };
@@ -3754,6 +3765,7 @@ int swptl_func_libinit(struct swptl_options *opts, struct bximsg_options *msg_op
 	struct sigaction sa;
 	struct swptl_ctx *ctx;
 	bool timo_initialized = false;
+	char name[RTE_MEMPOOL_NAMESIZE];
 
 	ctx = xmalloc(sizeof(struct swptl_ctx), "ctx");
 	if (!ctx)
@@ -3763,6 +3775,8 @@ int swptl_func_libinit(struct swptl_options *opts, struct bximsg_options *msg_op
 
 	ctx->dump_pending = false;
 	ctx->opts = *opts;
+	ctx->eq_pool = NULL;
+	ctx->md_pool = NULL;
 	ctx->devs = NULL;
 	atomic_store_explicit(&ctx->aborting, false, memory_order_relaxed);
 	ret = timo_init(&ctx->timo);
@@ -3772,6 +3786,25 @@ int swptl_func_libinit(struct swptl_options *opts, struct bximsg_options *msg_op
 		goto free_ctx;
 	}
 	timo_initialized = true;
+
+	snprintf(name, sizeof(name), "swptl_eq_%p", (void *)ctx);
+	ctx->eq_pool = rte_mempool_create(name, SWPTL_EQ_POOL_SIZE,
+					  sizeof(struct swptl_eq), 0, 0,
+					  NULL, NULL, NULL, NULL, SOCKET_ID_ANY, 0);
+	if (ctx->eq_pool == NULL) {
+		ptl_log("swptl: cannot create EQ mempool: %s\n", rte_strerror(rte_errno));
+		ret = PTL_NO_SPACE;
+		goto free_ctx;
+	}
+	snprintf(name, sizeof(name), "swptl_md_%p", (void *)ctx);
+	ctx->md_pool = rte_mempool_create(name, SWPTL_MD_POOL_SIZE,
+					  sizeof(struct swptl_md), 0, 0,
+					  NULL, NULL, NULL, NULL, SOCKET_ID_ANY, 0);
+	if (ctx->md_pool == NULL) {
+		ptl_log("swptl: cannot create MD mempool: %s\n", rte_strerror(rte_errno));
+		ret = PTL_NO_SPACE;
+		goto free_ctx;
+	}
 
 	if (ctx->opts.debug > swptl_verbose)
 		swptl_verbose = ctx->opts.debug;
@@ -3807,6 +3840,10 @@ int swptl_func_libinit(struct swptl_options *opts, struct bximsg_options *msg_op
 	return PTL_OK;
 
 free_ctx:
+	if (ctx->md_pool)
+		rte_mempool_free(ctx->md_pool);
+	if (ctx->eq_pool)
+		rte_mempool_free(ctx->eq_pool);
 	if (timo_initialized)
 		timo_done(&ctx->timo);
 	xfree(ctx);
@@ -3833,6 +3870,10 @@ void swptl_func_libfini(struct swptl_ctx *ctx)
 	swptl_ctxlock_destroy(ctx);
 	bximsg_libfini(&ctx->msg_ctx);
 	timo_done(&ctx->timo);
+	rte_mempool_free(ctx->md_pool);
+	ctx->md_pool = NULL;
+	rte_mempool_free(ctx->eq_pool);
+	ctx->eq_pool = NULL;
 
 	ptl_mutex_lock(&swptl_lib_init_mutex, __func__);
 
@@ -4019,6 +4060,8 @@ int swptl_func_md_bind(struct swptl_ni *ni, const struct swptl_md_params *mdpar,
 	struct swptl_md *md;
 
 	md = swptl_md_alloc(ni->dev->ctx);
+	if (md == NULL)
+		return PTL_NO_SPACE;
 	swptl_devlock_lock(ni->dev);
 	swptl_md_init(md, ni, mdpar->start, mdpar->length, mdpar->eq_handle, mdpar->ct_handle,
 		      mdpar->options);
@@ -4151,6 +4194,8 @@ int swptl_func_eq_alloc(struct swptl_ni *ni, ptl_size_t count, struct swptl_eq *
 	struct swptl_eq *eq;
 
 	eq = swptl_eq_alloc(ni->dev->ctx);
+	if (eq == NULL)
+		return PTL_NO_SPACE;
 	swptl_devlock_lock(ni->dev);
 	swptl_eq_init(eq, ni, count);
 	swptl_devlock_unlock(ni->dev);

@@ -16,11 +16,13 @@ This repository has been created following the Sandia specification for Portals 
 All the documentation about Portals functions can be found [on Sandia's website](https://www.sandia.gov/app/uploads/sites/144/2023/03/portals43.pdf).
 
 ## How to build
-EQ and MD allocation is centralized behind object-specific accessors, currently
-backed by `xmalloc`/`xfree`. Zero-initialized allocations use `xcalloc`.
+EQ and MD allocation is centralized behind object-specific accessors, backed
+by DPDK mempools of 1024 objects each per library context, shared by its
+interfaces. Exhaustion returns `PTL_NO_SPACE`; releasing objects returns them
+to the pool. Generic `xmalloc`/`xcalloc`/`xfree` use DPDK allocation.
 Device, library-context, and timer-queue mutex operations use accessors defined
 in their owning source files. They retain pthread mutexes and dynamic
-initialization. Allocation and locking do not use DPDK.
+initialization. Locks still use pthread mutexes, not DPDK ticket locks.
 
 `PtlInit` initializes DPDK EAL using whitespace-separated arguments from
 `PORTALS4_DPDK` (shell quoting is not interpreted). Without this variable, EAL
@@ -31,7 +33,7 @@ export PORTALS4_DPDK="--lcores 0@<allowed-cpu> --no-huge --no-pci --no-shconf --
 ./build/examples/dpdk_init
 ```
 The initialization example calls `PtlFini` and then `rte_eal_cleanup`.
-EQ/MD allocation still uses libc and locks still use pthread mutexes.
+Release all Portals resources and call `PtlFini` before `rte_eal_cleanup`.
 Meson requires `libdpdk` via `pkg-config`.
 
 Run the following commands to build the library :

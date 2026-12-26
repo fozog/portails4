@@ -23,6 +23,8 @@
 #include <time.h>
 #include <limits.h>
 #include <stdarg.h>
+#include <stdint.h>
+#include <rte_malloc.h>
 #include "utils.h"
 #include "ptl_log.h"
 
@@ -44,7 +46,7 @@ void *xmalloc(size_t size, const char *tag)
 {
 	void *p;
 
-	p = malloc(size);
+	p = rte_malloc(NULL, size, 0);
 	if (p == NULL)
 		ptl_panic("Failed to allocate %lu bytes\n", size);
 
@@ -56,7 +58,9 @@ void *xcalloc(size_t count, size_t size, const char *tag)
 	void *p;
 
 	(void)tag;
-	p = calloc(count, size);
+	if (count != 0 && size > SIZE_MAX / count)
+		ptl_panic("Allocation size overflow for %s\n", tag);
+	p = rte_calloc(NULL, count, size, 0);
 	if (p == NULL)
 		ptl_panic("Failed to calloc %lu bytes\n", count * size);
 	return p;
@@ -64,7 +68,7 @@ void *xcalloc(size_t count, size_t size, const char *tag)
 
 void xfree(void *p)
 {
-	free(p);
+	rte_free(p);
 }
 
 char *xstrdup(char *s, char *tag)

@@ -32,6 +32,25 @@ test('init_queue', init_queue, is_parallel: false)
 test('put_to_self', put_to_self, is_parallel: false)
 test('search', search, is_parallel: false)
 test('get_id', get_id, is_parallel: false)
+test(
+  'get_id_default_network',
+  find_program('env'),
+  args: ['-u', 'PORTALS4_NET', get_id],
+  is_parallel: false,
+)
+test(
+  'get_id_exact_network',
+  get_id,
+  env: ['PORTALS4_NET=127.0.0.1/32'],
+  is_parallel: false,
+)
+test(
+  'get_id_invalid_network',
+  get_id,
+  env: ['PORTALS4_NET=127.0.0.1/33'],
+  should_fail: true,
+  is_parallel: false,
+)
 test('put_to_self_logical', put_to_self_logical, is_parallel: false)
 test('ping_pong', ping_pong, is_parallel: false, args: ['1'])
 test('reduce', reduce, is_parallel: false)

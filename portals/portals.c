@@ -21,6 +21,10 @@
 #include <stdio.h>
 #include <unistd.h>
 #include <sys/types.h>
+#include <string.h>
+
+#include <rte_eal.h>
+#include <rte_errno.h>
 
 #include "swptl4.h"
 
@@ -112,6 +116,37 @@ int PtlInit(void)
 	struct swptl_options opts;
 	struct bximsg_options msg_opts;
 	struct bxipkt_udp_options transport_opts;
+	const char *eal_env = getenv("PORTALS4_DPDK");
+	char *eal_args = NULL;
+	char *eal_argv[64] = { "portals4" };
+	char *saveptr = NULL;
+	char *token;
+	int eal_argc = 1;
+	int ret;
+
+	if (eal_env != NULL) {
+		eal_args = strdup(eal_env);
+		if (eal_args == NULL) {
+			perror("PORTALS4_DPDK");
+			return PTL_NO_SPACE;
+		}
+		for (token = strtok_r(eal_args, " \t\n", &saveptr); token != NULL;
+		     token = strtok_r(NULL, " \t\n", &saveptr)) {
+			if (eal_argc == 63) {
+				fprintf(stderr, "PORTALS4_DPDK: too many arguments (maximum 62)\n");
+				free(eal_args);
+				return PTL_ARG_INVALID;
+			}
+			eal_argv[eal_argc++] = token;
+		}
+	}
+	eal_argv[eal_argc] = NULL;
+	ret = rte_eal_init(eal_argc, eal_argv);
+	free(eal_args);
+	if (ret < 0) {
+		fprintf(stderr, "rte_eal_init failed: %s\n", rte_strerror(rte_errno));
+		return PTL_FAIL;
+	}
 
 	bximsg_options_set_default(&msg_opts);
 	bxipkt_options_set_default(&transport_opts.global);

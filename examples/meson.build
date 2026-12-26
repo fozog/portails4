@@ -2,6 +2,12 @@ subdir('hello')
 
 subdir('get_matching')
 
+dpdk_init = executable(
+  'dpdk_init',
+  'dpdk_init.c',
+  dependencies: [portals_dep, dpdk_dep],
+)
+
 init_queue = executable('init_queue', 'init_queue.c', dependencies: portals_dep)
 
 put_to_self = executable(
@@ -27,6 +33,21 @@ reduce = executable('reduce', 'reduce.c', dependencies: portals_dep)
 hello = find_program('hello.sh')
 
 get_matching = find_program('get_matching.sh')
+
+dpdk_test = find_program('sh')
+dpdk_test_script = files('../tests/dpdk_init.sh')
+test(
+  'dpdk_init',
+  dpdk_test,
+  args: [dpdk_test_script, dpdk_init],
+  env: ['PORTALS4_NET=127.0.0.0/24'],
+)
+test(
+  'dpdk_init_invalid_option',
+  dpdk_test,
+  args: [dpdk_test_script, dpdk_init, '--invalid-eal-option'],
+  should_fail: true,
+)
 
 test('init_queue', init_queue, is_parallel: false)
 test('put_to_self', put_to_self, is_parallel: false)

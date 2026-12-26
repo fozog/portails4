@@ -20,7 +20,19 @@ EQ and MD allocation is centralized behind object-specific accessors, currently
 backed by `xmalloc`/`xfree`. Zero-initialized allocations use `xcalloc`.
 Device, library-context, and timer-queue mutex operations use accessors defined
 in their owning source files. They retain pthread mutexes and dynamic
-initialization; no DPDK dependency is introduced.
+initialization. Allocation and locking do not use DPDK.
+
+`PtlInit` initializes DPDK EAL using whitespace-separated arguments from
+`PORTALS4_DPDK` (shell quoting is not interpreted). Without this variable, EAL
+uses its defaults. Do not call `rte_eal_init` separately before `PtlInit`.
+For example:
+```
+export PORTALS4_DPDK="--lcores 0@<allowed-cpu> --no-huge --no-pci --no-shconf --no-telemetry"
+./build/examples/dpdk_init
+```
+The initialization example calls `PtlFini` and then `rte_eal_cleanup`.
+EQ/MD allocation still uses libc and locks still use pthread mutexes.
+Meson requires `libdpdk` via `pkg-config`.
 
 Run the following commands to build the library :
 ```

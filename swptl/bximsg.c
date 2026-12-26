@@ -1478,3 +1478,14 @@ int bximsg_revents(struct bximsg_iface *iface, struct pollfd *pfds)
 
 	return 0;
 }
+
+bool bximsg_progress_nonblocking(struct bximsg_iface *iface)
+{
+	if (iface->ctx->opts.transport != &bxipkt_udp)
+		return false;
+
+	bximsg_send(iface);
+	if (!(bxipktudp_rx_progress(iface->pktif) & POLLHUP))
+		bximsg_send_do(iface);
+	return true;
+}

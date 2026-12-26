@@ -351,5 +351,6 @@ int bximsg_nfds(struct bximsg_iface *iface);
 int bximsg_pollfd(struct bximsg_iface *iface, struct pollfd *pfds);
 
 int bximsg_revents(struct bximsg_iface *iface, struct pollfd *pfds);
+bool bximsg_progress_nonblocking(struct bximsg_iface *iface);
 
 #endif

@@ -3538,6 +3538,11 @@ void swptl_dev_progress(struct swptl_dev *dev, int timeout)
 
 	swptl_check_dump(dev);
 
+	if (timeout == 0 && bximsg_progress_nonblocking(dev->iface)) {
+		timo_update(&dev->ctx->timo);
+		return;
+	}
+
 	nfds = bximsg_pollfd(dev->iface, pfds);
 
 	if (nfds > 0) {

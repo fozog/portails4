@@ -79,7 +79,7 @@ test(
   'hello',
   hello,
   args: [dpdk_test_script, hello_server, hello_client],
-  env: ['PORTALS4_NET=127.0.0.0/24', 'PORTALS4_DPDK=invalid'],
+  env: ['PORTALS4_NET=127.0.0.0/24'],
   is_parallel: false,
 )
 test('get_matching', get_matching, is_parallel: false)

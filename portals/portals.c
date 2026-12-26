@@ -131,6 +131,7 @@ int PtlInit(void)
     if (eal_args < 0) rte_exit(EXIT_FAILURE, "Invalid EAL arguments from PORTALS4_DPDK\n");
 
 	bximsg_options_set_default(&msg_opts);
+	msg_opts.nack_max = 1024;
 	bxipkt_options_set_default(&transport_opts.global);
 	swptl_options_set_default(&opts);
 	transport_opts.ip = getenv("PORTALS4_NET");

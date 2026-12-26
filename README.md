@@ -47,6 +47,11 @@ resources and call `PtlFini` before cleaning up EAL. The hello client and server
 initialize EAL before `PtlInit`.
 
 ## How to test
+Single-interface UDP progress with a zero timeout tries nonblocking receives
+and sends directly, avoiding a readiness `poll`. Blocking waits and other
+transports retain polling. This may increase empty receive attempts; compare
+throughput to assess the tradeoff.
+
 A [examples](./examples) folder is present on the root of the project.
 
 Some examples using Portals functions can be found. To execute them:

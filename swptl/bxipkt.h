@@ -29,6 +29,7 @@ struct bxipkt_iface;
 
 int bxipkt_common_init(struct bxipkt_options *opts, struct bxipkt_ctx *ctx);
 void bxipkt_common_fini(struct bxipkt_ctx *ctx);
+int bxipktudp_rx_progress(struct bxipkt_iface *iface);
 
 extern int bxipkt_debug;
 

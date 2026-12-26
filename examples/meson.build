@@ -41,6 +41,11 @@ hello = find_program('hello.sh')
 get_matching = find_program('get_matching.sh')
 
 dpdk_test = find_program('sh')
+test(
+  'dpdk_bench_args',
+  dpdk_test,
+  args: [files('../tests/dpdk_bench_args.sh'), dpdk_core_bench],
+)
 dpdk_test_script = files('../tests/dpdk_init.sh')
 dpdk_memory = executable(
   'dpdk_memory_test',

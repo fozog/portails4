@@ -26,7 +26,7 @@ sudo sysctl -w net.core.wmem_max=67108864
 
 #Launch (EAL arguments are read by PtlInit from PORTALS4_DPDK):
 PORTALS4_DPDK="-l 20,22,24,26,28,30" build/examples/dpdk_core_bench 1
-PORTALS4_DPDK="-l 20,22,24,26,28,30" build/examples/dpdk_core_bench 0 500 <nid> <pid>/<pt_index> ...
+PORTALS4_DPDK="-l 20,22,24,26,28,30" build/examples/dpdk_core_bench 0 500 1000000 <nid> <pid>/<pt_index> ...
 
 */
 
@@ -39,6 +39,7 @@ PORTALS4_DPDK="-l 20,22,24,26,28,30" build/examples/dpdk_core_bench 0 500 <nid> 
 #include <stdbool.h>
 #include <stdatomic.h>
 #include <pthread.h>
+#include <signal.h>
 #include <portals4.h>
 
 #include <rte_eal.h>
@@ -50,7 +51,6 @@ PORTALS4_DPDK="-l 20,22,24,26,28,30" build/examples/dpdk_core_bench 0 500 <nid> 
 /* =========================================================================
  * Benchmark Configuration
  * ========================================================================= */
-#define TOTAL_MESSAGES   1000000ULL           // 1 Million total PtlPut ops
 #define QUEUE_DEPTH      1024
 #define LOW_WATERMARK    50
 #define MAX_WORKERS      32
@@ -81,7 +81,6 @@ struct worker_stats {
 
 struct target_worker_ctx {
     unsigned        worker_idx;
-    uint64_t        expected_msgs;
     ptl_nid_t       nid;
     ptl_pid_t       pid;
     ptl_pt_index_t  pt_index;
@@ -104,7 +103,14 @@ struct init_worker_ctx {
 
 static atomic_uint g_workers_ready = 0;
 static atomic_bool g_start = false;
+static atomic_bool g_stop = false;
+static volatile sig_atomic_t g_interrupted;
 static pthread_mutex_t g_ni_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static void on_sigint(int signo) {
+    (void)signo;
+    g_interrupted = 1;
+}
 
 static void init_worker_ni(ptl_handle_ni_t *ni_h) {
     pthread_mutex_lock(&g_ni_mutex);
@@ -194,7 +200,7 @@ static int target_lcore_main(void *arg) {
     atomic_store(&ctx->ready, true);
 
     uint64_t received = 0;
-    while (received < ctx->expected_msgs) {
+    while (!atomic_load(&g_stop)) {
         ptl_ct_event_t ev;
         PTL_CHECK(PtlCTGet(target_ct, &ev));
         if (ev.failure)
@@ -262,7 +268,7 @@ static int initiator_lcore_main(void *arg) {
         // Replenish queue when in-flight drops to the low watermark
         if (in_flight <= LOW_WATERMARK && sent < ctx->msgs_to_send) {
             uint64_t to_post = QUEUE_DEPTH - in_flight;
-            if (sent + to_post > ctx->msgs_to_send) {
+            if (to_post > ctx->msgs_to_send - sent) {
                 to_post = ctx->msgs_to_send - sent;
             }
 
@@ -326,6 +332,8 @@ static void monitor_workers(const char *role, struct worker_stats *stats, unsign
     bool started = false;
 
     for (;;) {
+        if (targets && g_interrupted)
+            atomic_store(&g_stop, true);
         uint64_t completed = 0;
         unsigned done = 0;
         uint64_t now;
@@ -337,7 +345,8 @@ static void monitor_workers(const char *role, struct worker_stats *stats, unsign
                     ready = ready && atomic_load(&targets[i].ready);
                 if (ready) {
                     printf("[Target] %u workers ready. Launch Initiator with:\n", num_workers);
-                    printf("  dpdk_core_bench 0 <msg_size> %u", targets[0].nid);
+                    printf("  dpdk_core_bench 0 <msg_size> <total_messages> %u",
+                           targets[0].nid);
                     for (unsigned i = 0; i < num_workers; i++)
                         printf(" %u/%u", targets[i].pid, targets[i].pt_index);
                     printf("\n");
@@ -376,16 +385,38 @@ static void monitor_workers(const char *role, struct worker_stats *stats, unsign
  * ========================================================================= */
 int main(int argc, char **argv)
 {
-    if (argc < 2 || (strcmp(argv[1], "0") != 0 && strcmp(argv[1], "1") != 0)) {
+    if (argc < 2 || (strcmp(argv[1], "0") != 0 && strcmp(argv[1], "1") != 0) ||
+        (strcmp(argv[1], "1") == 0 ? argc != 2 : argc < 6)) {
         fprintf(stderr,
                 "Usage:\n"
-                "  Target   : %s  1\n"
-                "  Initiator: %s  0 <msg_size> <target_nid> <pid_0>/<pt_index_0> ...\n",
+                "  Target   : %s  1 (runs until Ctrl-C)\n"
+                "  Initiator: %s  0 <msg_size> <total_messages> <target_nid> <pid_0>/<pt_index_0> ...\n",
                 argv[0], argv[0]);
         return 1;
     }
 
     int role = atoi(argv[1]);
+    uint64_t total_messages = 0;
+    if (role == 0) {
+        const char *count_arg = argv[3];
+        char *count_end;
+        errno = 0;
+        unsigned long long parsed_count = strtoull(count_arg, &count_end, 10);
+        if (*count_arg < '0' || *count_arg > '9' || errno == ERANGE ||
+            *count_end != '\0' || parsed_count == 0 || parsed_count > UINT64_MAX) {
+            fprintf(stderr, "Invalid total_messages '%s': expected a positive 64-bit integer\n",
+                    count_arg);
+            return EXIT_FAILURE;
+        }
+        total_messages = (uint64_t)parsed_count;
+    } else {
+        struct sigaction sa = { .sa_handler = on_sigint };
+        sigemptyset(&sa.sa_mask);
+        if (sigaction(SIGINT, &sa, NULL) != 0) {
+            perror("sigaction");
+            return EXIT_FAILURE;
+        }
+    }
 
     PTL_CHECK(PtlInit());
 
@@ -405,14 +436,11 @@ int main(int argc, char **argv)
          * TARGET RANK: Launch one target worker per worker lcore
          * ----------------------------------------------------------------- */
         struct target_worker_ctx t_ctx[MAX_WORKERS] = {0};
-        uint64_t base_msgs = TOTAL_MESSAGES / num_workers;
-        uint64_t rem_msgs  = TOTAL_MESSAGES % num_workers;
 
         unsigned idx = 0;
         unsigned lcore_id;
         RTE_LCORE_FOREACH_WORKER(lcore_id) {
             t_ctx[idx].worker_idx = idx;
-            t_ctx[idx].expected_msgs = base_msgs + (idx < rem_msgs ? 1 : 0);
             t_ctx[idx].stats = &stats[idx];
             atomic_init(&t_ctx[idx].ready, false);
             printf("launching a target_lcore_main on lcore %u\n", lcore_id);
@@ -432,9 +460,9 @@ int main(int argc, char **argv)
         /* -----------------------------------------------------------------
          * INITIATOR RANK: Launch one initiator worker per worker lcore
          * ----------------------------------------------------------------- */
-        if (argc < (int)(4 + num_workers)) {
+        if (argc < (int)(5 + num_workers)) {
             rte_exit(EXIT_FAILURE,
-                     "Initiator with %u lcores requires: 0 <msg_size> <target_nid> <pid_0>/<pt_index_0> ... <pid_%u>/<pt_index_%u>\n",
+                     "Initiator with %u lcores requires: 0 <msg_size> <total_messages> <target_nid> <pid_0>/<pt_index_0> ... <pid_%u>/<pt_index_%u>\n",
                      num_workers, num_workers - 1, num_workers - 1);
         }
 
@@ -446,11 +474,11 @@ int main(int argc, char **argv)
             rte_exit(EXIT_FAILURE, "Message size must be between 1 and %u bytes\n",
                      POOL_OBJ_SIZE);
         size_t msg_size = (size_t)parsed_size;
-        ptl_nid_t target_nid = (ptl_nid_t)strtoul(argv[3], NULL, 10);
+        ptl_nid_t target_nid = (ptl_nid_t)strtoul(argv[4], NULL, 10);
 
         struct init_worker_ctx w_ctx[MAX_WORKERS] = {0};
-        uint64_t base_msgs = TOTAL_MESSAGES / num_workers;
-        uint64_t rem_msgs  = TOTAL_MESSAGES % num_workers;
+        uint64_t base_msgs = total_messages / num_workers;
+        uint64_t rem_msgs  = total_messages % num_workers;
 
         for (unsigned i = 0; i < num_workers; i++) {
             w_ctx[i].worker_idx = i;
@@ -458,9 +486,9 @@ int main(int argc, char **argv)
             w_ctx[i].msg_size = msg_size;
             w_ctx[i].target_id.phys.nid = target_nid;
             w_ctx[i].stats = &stats[i];
-            if (!parse_target(argv[4 + i], &w_ctx[i]))
+            if (!parse_target(argv[5 + i], &w_ctx[i]))
                 rte_exit(EXIT_FAILURE, "Invalid target '%s': expected <pid>/<pt_index>\n",
-                         argv[4 + i]);
+                         argv[5 + i]);
         }
 
         // Create shared multi-producer / multi-consumer DPDK mempool with per-lcore caches
@@ -481,7 +509,8 @@ int main(int argc, char **argv)
         }
 
         printf("Benchmarking %llu PtlPut ops across %u lcores | Queue=%d | Watermark=%d | Size=%zu B\n\n",
-               TOTAL_MESSAGES, num_workers, QUEUE_DEPTH, LOW_WATERMARK, msg_size);
+               (unsigned long long)total_messages, num_workers, QUEUE_DEPTH,
+               LOW_WATERMARK, msg_size);
 
         unsigned idx = 0;
         unsigned lcore_id;
@@ -501,8 +530,8 @@ int main(int argc, char **argv)
         }
 
         double wall_sec = (double)max_cycles / rte_get_tsc_hz();
-        double agg_mpps = (TOTAL_MESSAGES / 1e6) / wall_sec;
-        double avg_cycles_per_msg = (double)sum_cycles / TOTAL_MESSAGES;
+        double agg_mpps = (total_messages / 1e6) / wall_sec;
+        double avg_cycles_per_msg = (double)sum_cycles / total_messages;
 
         printf("[DPDK rte_mempool + Single Pre-Bound MD]\n");
         printf("  Wall Time : %6.3f s | Aggregate Rate: %6.2f Mpps | Avg Core Cost: %.1f cycles/msg\n\n",

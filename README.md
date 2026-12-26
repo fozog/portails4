@@ -57,9 +57,12 @@ A DPDK PUT benchmark is built as `build/examples/dpdk_core_bench`. Set
 Once ready, it prints its node ID and one `pid/pt_index` endpoint per worker.
 Start an initiator with the same number of workers:
 ```
-./build/examples/dpdk_core_bench 0 500 <target_nid> <pid_0>/<pt_index_0> ...
+./build/examples/dpdk_core_bench 0 500 1000000 <target_nid> <pid_0>/<pt_index_0> ...
 ```
-The benchmark sends 1 million PUTs in total using a shared payload mempool
+The target runs until Ctrl-C, then stops its workers and releases resources.
+The initiator requires a positive 64-bit total message count immediately
+after the payload size. The count is divided across
+workers, including any remainder. The benchmark uses a shared payload mempool
 and one pre-bound MD per worker. Payload sizes are 1 to 2048 bytes. Each worker
 uses a 1024-PUT queue; the transport permits 1024 unacknowledged packets per
 connection. PUTs requiring multiple packets may consume multiple window slots.

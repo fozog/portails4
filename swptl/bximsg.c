@@ -1084,7 +1084,8 @@ void bximsg_input(void *arg, enum swptl_transport_status status, void *data, siz
 	if (hdr->flags & BXIMSG_HDR_FLAG_SYN) {
 		/* Peer informs us that it has restarted */
 		conn->recv_seq = conn->recv_ack = hdr->data_seq;
-		/* Let the packet through and remember to send a SYN_ACK */
+		conn->synchronizing = 0;
+		/* Let the packet through and acknowledge the peer's synchronization */
 		conn->peer_synchronizing = 1;
 	}
 

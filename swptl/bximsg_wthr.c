@@ -253,7 +253,7 @@ int bximsg_init_wthreads(void)
 		sscanf(env, "%u", &async_memcpy_min_buf_size);
 
 	/* initialize work queues */
-	wthreads = malloc(num_wthreads * sizeof(*wthreads));
+	wthreads = xmalloc(num_wthreads * sizeof(*wthreads), "wthreads");
 	if (wthreads == NULL) {
 		ptl_log("wthreads alloc failed\n");
 		return 1;
@@ -308,10 +308,10 @@ void bximsg_fini_wthreads(void)
 		pthread_cond_destroy(&my_wthreads[i].cond);
 		pthread_mutex_destroy(&my_wthreads[i].mutex);
 		if (my_wthreads[i].wi_array)
-			free(my_wthreads[i].wi_array);
+			xfree(my_wthreads[i].wi_array);
 	}
 
-	free(my_wthreads);
+	xfree(my_wthreads);
 
 	bximsg_wthreads_init = false;
 }
@@ -381,7 +381,7 @@ static int init_wthread(struct wthread *wthread, unsigned int num_wi, pthread_at
 	}
 
 	/* allocate free list of work item */
-	wthread->wi_array = malloc(sizeof(struct work_item) * num_wi);
+	wthread->wi_array = xmalloc(sizeof(struct work_item) * num_wi, "wi_array");
 	if (wthread->wi_array == NULL) {
 		ptl_log("memory allocation failed\n");
 		goto mutex_destroy;
@@ -404,7 +404,7 @@ static int init_wthread(struct wthread *wthread, unsigned int num_wi, pthread_at
 	return 0;
 
 free_wi_array:
-	free(wthread->wi_array);
+	xfree(wthread->wi_array);
 mutex_destroy:
 	pthread_mutex_destroy(&wthread->mutex);
 cond_destroy:

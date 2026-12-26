@@ -290,7 +290,7 @@ int bxipktudp_buflist_init(struct bxipkt_buflist *l)
 		return 0;
 	}
 
-	l->pool_data = calloc(l->count, sizeof(struct bxipkt_buf));
+	l->pool_data = xcalloc(l->count, sizeof(struct bxipkt_buf), "pool_data");
 	if (l->pool_data == NULL) {
 		LOG("malloc(%s): %s\n", __func__, strerror(errno));
 		return 0;
@@ -298,7 +298,7 @@ int bxipktudp_buflist_init(struct bxipkt_buflist *l)
 
 	b = l->pool_data;
 	for (i = 0; i < l->count; i++) {
-		p = calloc(1, BXIPKT_UDP_HDR_SIZE + l->size);
+		p = xcalloc(1, BXIPKT_UDP_HDR_SIZE + l->size, "buf");
 		if (p == NULL) {
 			LOG("malloc(%s): %s\n", __func__, strerror(errno));
 			return 0;
@@ -329,11 +329,11 @@ void bxipktudp_buflist_done(struct bxipkt_buflist *l)
 	for (i = 0; i < l->count; i++) {
 		p = b->addr;
 		if (p)
-			free(p - BXIPKT_UDP_HDR_SIZE);
+			xfree(p - BXIPKT_UDP_HDR_SIZE);
 		b++;
 	}
 
-	free(l->pool_data);
+	xfree(l->pool_data);
 	l->pool_data = NULL;
 }
 
@@ -543,14 +543,14 @@ void bxipktudp_done(struct bxipkt_iface *iface)
 			iface->ipkts, iface->opkts, iface->iipkts, iface->iopkts);
 	}
 #endif
-	free(iface->rx_buf);
+	xfree(iface->rx_buf);
 	if (iface->sockfd >= 0) {
 		shutdown(iface->sockfd, SHUT_RDWR);
 		close(iface->sockfd);
 	}
 
 	bxipktudp_buflist_done(&iface->tx_buflist);
-	free(iface);
+	xfree(iface);
 }
 
 struct bxipkt_iface *bxipktudp_init(struct bxipkt_ctx *ctx, int service, int nic_iface, int uid,
@@ -570,7 +570,7 @@ struct bxipkt_iface *bxipktudp_init(struct bxipkt_ctx *ctx, int service, int nic
 		return NULL;
 	}
 
-	iface = calloc(1, sizeof(struct bxipkt_iface));
+	iface = xcalloc(1, sizeof(struct bxipkt_iface), "bxipkt_iface");
 	if (iface == NULL) {
 		LOGN(0, "malloc(%s): %s\n", __func__, strerror(errno));
 		return NULL;
@@ -623,7 +623,7 @@ struct bxipkt_iface *bxipktudp_init(struct bxipkt_ctx *ctx, int service, int nic
 		return NULL;
 	}
 
-	iface->rx_buf = malloc(iface->rx_bufsize);
+	iface->rx_buf = xmalloc(iface->rx_bufsize, "rx_buf");
 	if (iface->rx_buf == NULL) {
 		LOG("%s: malloc %s size %zd\n", __func__, strerror(errno), iface->rx_bufsize);
 		bxipktudp_done(iface);

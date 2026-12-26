@@ -8,6 +8,12 @@ This repository has been created following the Sandia specification for Portals 
 All the documentation about Portals functions can be found [on Sandia's website](https://www.sandia.gov/app/uploads/sites/144/2023/03/portals43.pdf).
 
 ## How to build
+EQ and MD allocation is centralized behind object-specific accessors, currently
+backed by `xmalloc`/`xfree`. Zero-initialized allocations use `xcalloc`.
+Device, library-context, and timer-queue mutex operations use accessors defined
+in their owning source files. They retain pthread mutexes and dynamic
+initialization; no DPDK dependency is introduced.
+
 Run the following commands to build the library :
 ```
 $ meson setup build

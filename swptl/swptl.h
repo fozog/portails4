@@ -381,6 +381,15 @@ struct swptl_hdr {
 
 extern unsigned int ptlbxi_rdv_put;
 
+int swptl_devlock_init(struct swptl_dev *dev);
+void swptl_devlock_destroy(struct swptl_dev *dev);
+void swptl_devlock_lock(struct swptl_dev *dev);
+void swptl_devlock_unlock(struct swptl_dev *dev);
+int swptl_ctxlock_init(struct swptl_ctx *ctx);
+void swptl_ctxlock_destroy(struct swptl_ctx *ctx);
+void swptl_ctxlock_lock(struct swptl_ctx *ctx);
+void swptl_ctxlock_unlock(struct swptl_ctx *ctx);
+
 void swptl_dump(struct swptl_ni *);
 void swptl_progress(struct swptl_ctx *ctx, int timeout);
 void swptl_dev_progress(struct swptl_dev *, int);

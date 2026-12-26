@@ -39,7 +39,12 @@ void timo_set(struct timo_ctx *ctx, struct timo *, void (*)(void *), void *);
 void timo_add(struct timo *, unsigned);
 void timo_del(struct timo *);
 void timo_update(struct timo_ctx *ctx);
-void timo_init(struct timo_ctx *ctx);
+int timo_init(struct timo_ctx *ctx);
 void timo_done(struct timo_ctx *ctx);
+
+int ctx_queuelock_init(struct timo_ctx *ctx);
+void ctx_queuelock_destroy(struct timo_ctx *ctx);
+void ctx_queuelock_lock(struct timo_ctx *ctx);
+void ctx_queuelock_unlock(struct timo_ctx *ctx);
 
 #endif /* MIDISH_TIMO_H */

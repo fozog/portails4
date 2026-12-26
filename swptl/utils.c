@@ -51,6 +51,17 @@ void *xmalloc(size_t size, const char *tag)
 	return (p);
 }
 
+void *xcalloc(size_t count, size_t size, const char *tag)
+{
+	void *p;
+
+	(void)tag;
+	p = calloc(count, size);
+	if (p == NULL)
+		ptl_panic("Failed to calloc %lu bytes\n", count * size);
+	return p;
+}
+
 void xfree(void *p)
 {
 	free(p);
